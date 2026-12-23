@@ -34,7 +34,7 @@ Signa is an open-source on-device `.ipa` signer for **iOS 17.0+**, focused on ba
 - **Fast Local Signing & Zero-Upload Install** — Uses `zsign`, OpenSSL 3, and APFS cloning for fast on-device signing, paired with a tiny stateless Cloudflare Worker ([`signa-ota-worker`](https://github.com/zwsn/signa-ota-worker), MIT) for local loopback OTA installation — no `backloop.dev`, and your `.ipa` never leaves your iPhone.
 - **Fully Open Source** — The iOS client is fully open source under GPL-3.0, and the companion manifest Worker is maintained in a separate MIT repo. `.p12` keys and passwords live solely in the iOS Keychain, while `Library/` and `Signed/` folders integrate directly with the iOS **Files** app.
 - **Thoughtful Signing Details** — Automatically distinguishes full-entitlement and wildcard provisioning profiles with clear `.appex` extension options, supports symmetric `.dylib` injection and removal, and runs post-sign integrity verification automatically before handing packages to iOS.
-- **Compatible with AltStore & Community Sources** — Ships with zero built-in feeds and supports standard HTTPS AltStore v2 (as well as ESign, Feather, and Scarlet) JSON repositories with background downloads, version history, and instant in-source search.
+- **Compatible with AltStore & Community Sources** — Pre-seeds the removable official Signa release source (`https://udidsign.com/repo/signa.json`) and supports standard HTTPS AltStore v2 (as well as ESign, Feather, and Scarlet) JSON repositories with background downloads, version history, and instant in-source search.
 
 <p align="center">
   <picture>
@@ -57,7 +57,7 @@ Signa is an open-source on-device `.ipa` signer for **iOS 17.0+**, focused on ba
 | **Signing Engine** | On-device `zsign` + OpenSSL 3 + APFS clone |
 | **OTA Install** | Local loopback (`127.0.0.1`) + stateless Cloudflare Worker (`~1 KB` manifest, zero `.ipa` upload) |
 | **Certificate Support** | Any standard `.p12` + `.mobileprovision` (full-entitlement & wildcard profiles) |
-| **Repositories** | AltStore v2, ESign, Feather, and Scarlet HTTPS JSON sources (zero built-in feeds) |
+| **Repositories** | Removable official Signa source + AltStore v2, ESign, Feather, and Scarlet HTTPS JSON sources |
 | **Languages** | English, 简体中文, العربية (full RTL) |
 | **License** | GPL-3.0 (iOS client) · MIT ([`signa-ota-worker`](https://github.com/zwsn/signa-ota-worker)) |
 

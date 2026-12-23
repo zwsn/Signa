@@ -150,9 +150,13 @@ struct SourceAmbientTintMeshView: View {
                 }
             }
 
-            Image("v2-wallet-tide")
-                .resizable()
-                .scaledToFill()
+            Color.clear
+                .overlay {
+                    Image("v2-wallet-tide")
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
                 .opacity(scheme == .dark ? 0.14 : 0.10)
                 .blendMode(scheme == .dark ? .plusLighter : .multiply)
                 .allowsHitTesting(false)
@@ -326,11 +330,14 @@ struct SourceDetailHeroArtwork: View {
                 }
 
             if let headerImage {
-                Image(uiImage: headerImage)
-                    .resizable()
-                    .scaledToFill()
+                Color.clear
                     .frame(height: height)
                     .frame(maxWidth: .infinity)
+                    .overlay {
+                        Image(uiImage: headerImage)
+                            .resizable()
+                            .scaledToFill()
+                    }
                     .clipped()
                     .transition(.opacity)
                     .visualEffect { content, proxy in
@@ -345,11 +352,14 @@ struct SourceDetailHeroArtwork: View {
                     }
 
                 if !isReduced, let blurredHeaderImage {
-                    Image(uiImage: blurredHeaderImage)
-                        .resizable()
-                        .scaledToFill()
+                    Color.clear
                         .frame(height: height)
                         .frame(maxWidth: .infinity)
+                        .overlay {
+                            Image(uiImage: blurredHeaderImage)
+                                .resizable()
+                                .scaledToFill()
+                        }
                         .clipped()
                         .visualEffect { content, proxy in
                             let minY: CGFloat = proxy.frame(in: .named(spaceName)).minY
@@ -408,19 +418,25 @@ struct SourceDetailHeroArtwork: View {
     private func ambientBackdropLayer(height: CGFloat) -> some View {
         if let ambientBloomImage {
             ZStack {
-                Image(uiImage: ambientBloomImage)
-                    .resizable()
-                    .scaledToFill()
+                Color.clear
                     .frame(height: height)
                     .frame(maxWidth: .infinity)
+                    .overlay {
+                        Image(uiImage: ambientBloomImage)
+                            .resizable()
+                            .scaledToFill()
+                    }
                     .clipped()
                 SignaTheme.base
                     .opacity(scheme == .dark ? 0.34 : 0.28)
-                Image("v2-wallet-tide")
-                    .resizable()
-                    .scaledToFill()
+                Color.clear
                     .frame(height: height)
                     .frame(maxWidth: .infinity)
+                    .overlay {
+                        Image("v2-wallet-tide")
+                            .resizable()
+                            .scaledToFill()
+                    }
                     .clipped()
                     .opacity(scheme == .dark ? 0.15 : 0.11)
                     .blendMode(scheme == .dark ? .plusLighter : .multiply)
@@ -433,9 +449,13 @@ struct SourceDetailHeroArtwork: View {
     @ViewBuilder
     private var reduceMotionUnderfill: some View {
         if let ambientBloomImage {
-            Image(uiImage: ambientBloomImage)
-                .resizable()
-                .scaledToFill()
+            Color.clear
+                .overlay {
+                    Image(uiImage: ambientBloomImage)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
                 .opacity(scheme == .dark ? 0.72 : 0.8)
         } else {
             SourceAmbientTintMeshView(tintHex: tintHex, scheme: scheme)

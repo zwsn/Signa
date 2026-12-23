@@ -220,6 +220,7 @@ struct SourceDetailView: View {
                 .background(SignaTheme.base)
                 .zIndex(1)
             }
+            .containerRelativeFrame(.horizontal)
         }
         .coordinateSpace(name: Self.scrollCoordinateSpace)
         .ignoresSafeArea(edges: .top)

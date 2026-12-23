@@ -103,6 +103,10 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private var fileSize: Int64 = 0
     private var routePath: String = "/app.ipa"
     private var onLog: (@Sendable (RequestLogEntry) -> Void)?
+    private var onProgress: (@Sendable (_ bytesTransferred: Int64, _ totalBytes: Int64) -> Void)?
+    private var deliveredRanges: [(start: Int64, end: Int64)] = []
+    private var lastReportedBytes: Int64 = 0
+    private var lastProgressReportUptimeNanos: UInt64 = 0
 
     public private(set) var boundPort: UInt16?
 
@@ -115,7 +119,8 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     public func start(
         servingFileAt fileURL: URL,
         routePath: String = "/app.ipa",
-        onLog: (@Sendable (RequestLogEntry) -> Void)? = nil
+        onLog: (@Sendable (RequestLogEntry) -> Void)? = nil,
+        onProgress: (@Sendable (_ bytesTransferred: Int64, _ totalBytes: Int64) -> Void)? = nil
     ) async throws -> UInt16 {
         guard routePath.hasPrefix("/") else {
             throw LoopbackServerError.invalidRoutePath(routePath)
@@ -144,6 +149,10 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         self.fileSize = size
         self.routePath = routePath
         self.onLog = onLog
+        self.onProgress = onProgress
+        self.deliveredRanges.removeAll()
+        self.lastReportedBytes = 0
+        self.lastProgressReportUptimeNanos = 0
         self.listener = listener
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -196,6 +205,9 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             connection.cancel()
         }
         activeConnections.removeAll()
+        deliveredRanges.removeAll()
+        lastReportedBytes = 0
+        lastProgressReportUptimeNanos = 0
     }
 
     private func handleNewConnection(_ connection: NWConnection) {
@@ -495,6 +507,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             self.streamBody(
                 connection: connection,
                 handle: handle,
+                currentOffset: startByte,
                 remaining: contentLength,
                 sentSoFar: 0,
                 remoteAddress: remoteAddress,
@@ -510,6 +523,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private func streamBody(
         connection: NWConnection,
         handle: SendableFileHandle,
+        currentOffset: Int64,
         remaining: Int64,
         sentSoFar: Int64,
         remoteAddress: String,
@@ -579,8 +593,10 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             return
         }
 
-        let nextRemaining = remaining - Int64(chunk.count)
-        let nextSent = sentSoFar + Int64(chunk.count)
+        let chunkCount = Int64(chunk.count)
+        let nextOffset = currentOffset + chunkCount
+        let nextRemaining = remaining - chunkCount
+        let nextSent = sentSoFar + chunkCount
         connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
             guard let self else {
                 handle.close()
@@ -596,16 +612,22 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
                         userAgent: userAgent,
                         rangeHeader: rangeHeader,
                         statusCode: statusCode,
-                        bytesSent: nextSent,
+                        bytesSent: sentSoFar,
                         note: "Body send error: \(error.localizedDescription)"
                     )
                 )
                 connection.cancel()
                 return
             }
+            self.recordDeliveredRange(
+                start: currentOffset,
+                end: nextOffset - 1,
+                isFinalChunk: nextRemaining <= 0
+            )
             self.streamBody(
                 connection: connection,
                 handle: handle,
+                currentOffset: nextOffset,
                 remaining: nextRemaining,
                 sentSoFar: nextSent,
                 remoteAddress: remoteAddress,
@@ -616,6 +638,44 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
                 statusCode: statusCode
             )
         })
+    }
+
+    private func recordDeliveredRange(start: Int64, end: Int64, isFinalChunk: Bool) {
+        guard fileSize > 0, end >= start else { return }
+        let clampedStart = max(0, start)
+        let clampedEnd = min(fileSize - 1, end)
+        guard clampedEnd >= clampedStart else { return }
+
+        deliveredRanges.append((start: clampedStart, end: clampedEnd))
+        deliveredRanges.sort { lhs, rhs in
+            lhs.start == rhs.start ? lhs.end < rhs.end : lhs.start < rhs.start
+        }
+
+        var merged: [(start: Int64, end: Int64)] = []
+        merged.reserveCapacity(deliveredRanges.count)
+        for interval in deliveredRanges {
+            if let last = merged.last, interval.start <= last.end + 1 {
+                merged[merged.count - 1].end = max(last.end, interval.end)
+            } else {
+                merged.append(interval)
+            }
+        }
+        deliveredRanges = merged
+
+        let uniqueBytes = min(fileSize, merged.reduce(Int64(0)) { $0 + ($1.end - $1.start + 1) })
+        guard uniqueBytes > lastReportedBytes else { return }
+
+        let nowNanos = DispatchTime.now().uptimeNanoseconds
+        let minIntervalNanos: UInt64 = 80_000_000
+        let shouldEmit = isFinalChunk
+            || uniqueBytes >= fileSize
+            || lastProgressReportUptimeNanos == 0
+            || nowNanos >= lastProgressReportUptimeNanos &+ minIntervalNanos
+        if shouldEmit {
+            lastReportedBytes = uniqueBytes
+            lastProgressReportUptimeNanos = nowNanos
+            onProgress?(uniqueBytes, fileSize)
+        }
     }
 
     private func sendSimpleResponse(

@@ -146,4 +146,86 @@ final class SignaInstallTests: XCTestCase {
         let (_, badRangeResp) = try await session.data(for: badRange)
         XCTAssertEqual((badRangeResp as? HTTPURLResponse)?.statusCode, 416)
     }
+
+    func testLoopbackServerReportsMonotonicProgressWithoutDoubleCountingRetries() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let totalSize = 1024 * 1024
+        let payload = Data(repeating: 0x5A, count: totalSize)
+        let fileURL = tempDir.appendingPathComponent("update.ipa")
+        try payload.write(to: fileURL)
+
+        final class ProgressRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var events: [(bytes: Int64, total: Int64)] = []
+
+            func record(_ bytes: Int64, _ total: Int64) {
+                lock.lock()
+                events.append((bytes, total))
+                lock.unlock()
+            }
+
+            func snapshot() -> [(bytes: Int64, total: Int64)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return events
+            }
+        }
+
+        let recorder = ProgressRecorder()
+        let server = LoopbackHTTPServer()
+        let port = try await server.start(
+            servingFileAt: fileURL,
+            routePath: "/app.ipa",
+            onProgress: { transferred, total in
+                recorder.record(transferred, total)
+            }
+        )
+        defer { server.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/app.ipa"))
+
+        // 1) HEAD emits zero progress callbacks
+        var headReq = URLRequest(url: url)
+        headReq.httpMethod = "HEAD"
+        _ = try await session.data(for: headReq)
+        XCTAssertTrue(recorder.snapshot().isEmpty)
+
+        // 2) First half GET
+        var firstHalf = URLRequest(url: url)
+        firstHalf.setValue("bytes=0-524287", forHTTPHeaderField: "Range")
+        let (d1, r1) = try await session.data(for: firstHalf)
+        XCTAssertEqual((r1 as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(d1.count, 524_288)
+        let afterFirst = recorder.snapshot()
+        XCTAssertFalse(afterFirst.isEmpty)
+        XCTAssertEqual(afterFirst.last?.bytes, 524_288)
+        XCTAssertEqual(afterFirst.last?.total, Int64(totalSize))
+
+        // 3) Overlapping retry of first half must not double-count
+        var retryHalf = URLRequest(url: url)
+        retryHalf.setValue("bytes=0-524287", forHTTPHeaderField: "Range")
+        let (d2, r2) = try await session.data(for: retryHalf)
+        XCTAssertEqual((r2 as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(d2.count, 524_288)
+        let afterRetry = recorder.snapshot()
+        XCTAssertEqual(afterRetry.count, afterFirst.count)
+        XCTAssertEqual(afterRetry.last?.bytes, 524_288)
+
+        // 4) Second half completes total monotonically
+        var secondHalf = URLRequest(url: url)
+        secondHalf.setValue("bytes=524288-1048575", forHTTPHeaderField: "Range")
+        let (d3, r3) = try await session.data(for: secondHalf)
+        XCTAssertEqual((r3 as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(d3.count, 524_288)
+        let finalEvents = recorder.snapshot()
+        XCTAssertEqual(finalEvents.last?.bytes, Int64(totalSize))
+        XCTAssertEqual(finalEvents.last?.total, Int64(totalSize))
+        for idx in 1..<finalEvents.count {
+            XCTAssertGreaterThan(finalEvents[idx].bytes, finalEvents[idx - 1].bytes)
+        }
+    }
 }

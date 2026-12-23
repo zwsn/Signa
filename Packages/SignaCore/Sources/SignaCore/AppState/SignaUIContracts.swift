@@ -55,6 +55,9 @@ public enum ExtensionHandlingPolicy: String, Sendable, Equatable, Codable {
 
 public enum SignaDefaults {
     public static let manifestWorkerURL = "https://signa-ota.udidsign.com"
+    public static let selfHostWorkerGuideURL = URL(string: "https://udidsign.com/guides/signa-self-host-cloudflare-worker")!
+    public static let officialSourceURLString = "https://udidsign.com/repo/signa.json"
+    public static let officialSourceURL = URL(string: officialSourceURLString)!
 }
 
 public struct StorageUsageBreakdown: Sendable, Equatable {

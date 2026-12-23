@@ -446,5 +446,77 @@ final class SignaEngineTests: XCTestCase {
         let strippedIPAURL = try XCTUnwrap(stripRes.signedIPAURL)
         let remainingDylibs = try IPAInspector.inspectEmbeddedDylibs(ipaURL: strippedIPAURL)
         XCTAssertFalse(remainingDylibs.contains { $0.fileName == "CustomTweak.dylib" }, "CustomTweak.dylib must be removed")
+
+        // 10. Scenario F: Read-only 0555 embedded framework + unsigned main Mach-O (mirrors Signa-0.1.0.ipa Release build)
+        let roStage = root.appendingPathComponent("ro-unsigned", isDirectory: true)
+        let roAppDir = roStage.appendingPathComponent("Payload/RODemo.app", isDirectory: true)
+        let roFrameworkDir = roAppDir.appendingPathComponent("Frameworks/ReadOnly.framework", isDirectory: true)
+        try fm.createDirectory(at: roFrameworkDir, withIntermediateDirectories: true)
+
+        let roExecURL = roAppDir.appendingPathComponent("RODemo")
+        try runTool("/usr/bin/clang", args: ["-arch", "arm64", "-o", roExecURL.path, mainC.path])
+        // Explicitly strip LC_CODE_SIGNATURE to match CODE_SIGNING_ALLOWED=NO Release arm64 binaries.
+        _ = try? runTool("/usr/bin/codesign", args: ["--remove-signature", roExecURL.path])
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roExecURL.path)
+
+        let roInfo: [String: Any] = [
+            "CFBundleDisplayName": "RODemo",
+            "CFBundleName": "RODemo",
+            "CFBundleExecutable": "RODemo",
+            "CFBundleIdentifier": "org.signa.rodemo",
+            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "1",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: roInfo, format: .xml, options: 0)
+            .write(to: roAppDir.appendingPathComponent("Info.plist"))
+
+        let roFWBinURL = roFrameworkDir.appendingPathComponent("ReadOnly")
+        try runTool("/usr/bin/clang", args: [
+            "-arch", "arm64", "-dynamiclib",
+            "-install_name", "@rpath/ReadOnly.framework/ReadOnly",
+            "-o", roFWBinURL.path,
+            tweakC.path,
+        ])
+        let roFWInfo: [String: Any] = [
+            "CFBundleExecutable": "ReadOnly",
+            "CFBundleIdentifier": "org.signa.readonlyfw",
+            "CFBundleName": "ReadOnly",
+            "CFBundlePackageType": "FMWK",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: roFWInfo, format: .xml, options: 0)
+            .write(to: roFrameworkDir.appendingPathComponent("Info.plist"))
+        // Set exact 0555 read-only permissions matching OpenSSL.framework/OpenSSL.
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roFWBinURL.path)
+
+        let roUnsignedIPA = root.appendingPathComponent("RODemo.ipa")
+        try FastIPAArchive.archive(directory: roStage, to: roUnsignedIPA, compression: .store)
+
+        let roAppItem = ImportedAppItem(
+            displayName: "RODemo",
+            bundleIdentifier: "org.signa.rodemo",
+            version: "0.1.0",
+            fileSizeBytes: 1024,
+            ipaURL: roUnsignedIPA
+        )
+        let roReq = SigningRequest(
+            app: roAppItem,
+            displayName: "RODemo Signed",
+            bundleIdentifier: "org.signa.rodemo",
+            version: "0.1.0",
+            identity: identity,
+            profile: profile,
+            extensionPolicy: .removeAll,
+            compressionMode: .fastLocalOTA
+        )
+        let roRes = try await engine.sign(roReq) { _ in }
+        XCTAssertEqual(roRes.verificationReport?.isVerified, true)
+        XCTAssertEqual(roRes.verificationReport?.passedCount, 7)
+        let roSignedIPAURL = try XCTUnwrap(roRes.signedIPAURL)
+        let roExtract = root.appendingPathComponent("ro-extract", isDirectory: true)
+        try FastIPAArchive.extract(zipURL: roSignedIPAURL, to: roExtract)
+        XCTAssertTrue(fm.fileExists(atPath: roExtract.appendingPathComponent("Payload/RODemo.app/RODemo").path))
+        XCTAssertTrue(fm.fileExists(atPath: roExtract.appendingPathComponent("Payload/RODemo.app/Frameworks/ReadOnly.framework/ReadOnly").path))
     }
 }

@@ -8,6 +8,7 @@ import SwiftUI
 struct WorkerSettingsView: View {
     @Environment(SignaAppViewModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var draftCustomURL = ""
     @State private var testing = false
     @State private var statusMessage: LocalizedStringKey?
@@ -61,7 +62,25 @@ struct WorkerSettingsView: View {
                                 text: $draftCustomURL,
                                 placeholder: "https://signa-ota.udidsign.com",
                                 isFocused: focused,
-                                isTechnical: true
+                                isTechnical: true,
+                                headerTrailing: {
+                                    Button {
+                                        openURL(SignaDefaults.selfHostWorkerGuideURL)
+                                    } label: {
+                                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                            Text("How to self-host?")
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            SignaGlyph(name: "out", size: 12, mirrorsInRTL: false)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(SignaTheme.ink)
+                                        .frame(minWidth: SignaTheme.minimumTarget, minHeight: SignaTheme.minimumTarget, alignment: .trailing)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(.isLink)
+                                    .accessibilityHint("Opens in Safari")
+                                }
                             )
                             .keyboardType(.URL)
                             .focused($focused)

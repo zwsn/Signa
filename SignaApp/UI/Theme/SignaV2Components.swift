@@ -453,7 +453,7 @@ struct SignaDownloadRingButton: View {
 }
 
 /// V2.1 Variant B editable recessed text well: persistent label sits cleanly above the rounded input box.
-struct SignaRecessedField<Trailing: View>: View {
+struct SignaRecessedField<Trailing: View, HeaderTrailing: View>: View {
     let label: LocalizedStringKey
     @Binding var text: String
     var placeholder: LocalizedStringKey = ""
@@ -462,6 +462,7 @@ struct SignaRecessedField<Trailing: View>: View {
     var borderColor: Color? = nil
     var autocapitalization: TextInputAutocapitalization? = nil
     var minHeight: CGFloat = 48
+    @ViewBuilder let headerTrailing: () -> HeaderTrailing
     @ViewBuilder let trailing: () -> Trailing
     @Environment(\.colorScheme) private var scheme
     @Environment(\.layoutDirection) private var direction
@@ -475,6 +476,7 @@ struct SignaRecessedField<Trailing: View>: View {
         borderColor: Color? = nil,
         autocapitalization: TextInputAutocapitalization? = nil,
         minHeight: CGFloat = 48,
+        @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
         @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
     ) {
         self.label = label
@@ -485,15 +487,46 @@ struct SignaRecessedField<Trailing: View>: View {
         self.borderColor = borderColor
         self.autocapitalization = autocapitalization
         self.minHeight = minHeight
+        self.headerTrailing = headerTrailing
         self.trailing = trailing
+    }
+
+    init(
+        label: LocalizedStringKey,
+        text: Binding<String>,
+        placeholder: LocalizedStringKey = "",
+        isFocused: Bool = false,
+        isTechnical: Bool = false,
+        borderColor: Color? = nil,
+        autocapitalization: TextInputAutocapitalization? = nil,
+        minHeight: CGFloat = 48,
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
+    ) where HeaderTrailing == EmptyView {
+        self.init(
+            label: label,
+            text: text,
+            placeholder: placeholder,
+            isFocused: isFocused,
+            isTechnical: isTechnical,
+            borderColor: borderColor,
+            autocapitalization: autocapitalization,
+            minHeight: minHeight,
+            headerTrailing: { EmptyView() },
+            trailing: trailing
+        )
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(borderColor != nil ? borderColor! : (isFocused ? SignaTheme.ink : SignaTheme.secondary))
-                .padding(.horizontal, 2)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(borderColor != nil ? borderColor! : (isFocused ? SignaTheme.ink : SignaTheme.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                headerTrailing()
+            }
+            .padding(.horizontal, 2)
             HStack(spacing: 10) {
                 TextField(placeholder, text: $text)
                     .font(isTechnical ? .system(.subheadline, design: .monospaced) : .body.weight(.medium))

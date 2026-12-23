@@ -1233,6 +1233,29 @@
         }
       }
     },
+    "Add a community HTTPS source to browse apps and updates.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a community HTTPS source to browse apps and updates."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加社区 HTTPS 软件源以浏览应用与更新。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أضف مصدر HTTPS مجتمعيًا لتصفح التطبيقات والتحديثات."
+          }
+        }
+      }
+    },
     "Add a community HTTPS source to browse apps and updates. Signa includes zero built-in feeds.": {
       "extractionState": "manual",
       "localizations": {
@@ -4502,6 +4525,29 @@
         }
       }
     },
+    "Delivered": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivered"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已送达"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم التسليم"
+          }
+        }
+      }
+    },
     "Description": {
       "extractionState": "manual",
       "localizations": {
@@ -6103,6 +6149,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "طريقة الإصلاح"
+          }
+        }
+      }
+    },
+    "How to self-host?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How to self-host?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如何自部署？"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "كيف أستضيفه ذاتياً؟"
           }
         }
       }
@@ -9097,6 +9166,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "افتح udidsign.com في Safari لشراء شهادة"
+          }
+        }
+      }
+    },
+    "Opens in Safari": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens in Safari"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Safari 中打开"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفتح في Safari"
           }
         }
       }
@@ -12843,6 +12935,29 @@
         }
       }
     },
+    "Tap Install in the system prompt. **Stay on this screen until the transfer finishes.** Don’t switch apps or force quit Signa.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap Install in the system prompt. **Stay on this screen until the transfer finishes.** Don’t switch apps or force quit Signa."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在系统提示中轻点「安装」。**传输完成前，请留在此页。**不要切换应用或强制关闭 Signa。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اضغط على «تثبيت» في رسالة النظام. **ابقَ على هذه الشاشة حتى يكتمل النقل.** لا تبدّل التطبيقات ولا تغلق Signa بالقوة."
+          }
+        }
+      }
+    },
     "Team & cert": {
       "extractionState": "manual",
       "localizations": {
@@ -13578,6 +13693,29 @@
         }
       }
     },
+    "Transfer complete": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer complete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输完成"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اكتمل النقل"
+          }
+        }
+      }
+    },
     "Transfer complete. Go to your Home Screen to view or open the app.": {
       "localizations": {
         "en": {
@@ -13596,6 +13734,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "اكتمل النقل. انتقل إلى الشاشة الرئيسية لعرض التطبيق أو فتحه."
+          }
+        }
+      }
+    },
+    "Transferring": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transferring"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在传输"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ النقل"
           }
         }
       }
@@ -14017,6 +14178,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "التحديثات"
+          }
+        }
+      }
+    },
+    "Updating Signa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating Signa"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新 Signa"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ تحديث Signa"
           }
         }
       }
@@ -14688,6 +14872,29 @@
         }
       }
     },
+    "Waiting for iOS": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for iOS"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待 iOS"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "بانتظار iOS"
+          }
+        }
+      }
+    },
     "Waiting for iOS to request the IPA.": {
       "extractionState": "manual",
       "localizations": {
@@ -15348,6 +15555,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "استلم iOS الحزمة كاملة. ارجع إلى الشاشة الرئيسية للتحقق من التطبيق المثبّت."
+          }
+        }
+      }
+    },
+    "iOS received the update package. **Signa will close automatically** to finish installing the update.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS received the update package. **Signa will close automatically** to finish installing the update."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 已收到更新包。**Signa 将自动关闭**以完成安装。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استلم iOS حزمة التحديث. **سيُغلق Signa تلقائيًا** لإكمال تثبيت التحديث."
           }
         }
       }

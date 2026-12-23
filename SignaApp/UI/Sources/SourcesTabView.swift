@@ -269,7 +269,7 @@ struct SourcesTabView: View {
                 Text("No sources yet")
                     .font(.title2.bold())
                     .foregroundStyle(SignaTheme.primary)
-                Text("Add a community HTTPS source to browse apps and updates. Signa includes zero built-in feeds.")
+                Text("Add a community HTTPS source to browse apps and updates.")
                     .font(.subheadline)
                     .foregroundStyle(SignaTheme.secondary)
                     .multilineTextAlignment(.center)

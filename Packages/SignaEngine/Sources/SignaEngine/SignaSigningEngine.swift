@@ -124,6 +124,8 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         guard let appBundleURL = try findMainAppBundle(in: payloadDir) else {
             throw SigningEngineError.failed("No Payload/*.app bundle found after extraction.")
         }
+        // Ensure extracted read-only binaries/frameworks (e.g. 0555 frameworks) are writable before zsign opens them O_RDWR.
+        try makeTreeWritable(at: appBundleURL)
 
         guard let p12Data = try keychainStore.loadSecret(account: "\(request.identity.sha256Fingerprint).p12") else {
             throw SigningEngineError.failed("Signing certificate private key (.p12) was not found in Keychain.")
@@ -285,13 +287,17 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         }
         guard let enumerator = fm.enumerator(
             at: directoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: []
         ) else {
             return
         }
         for case let url as URL in enumerator {
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true {
+                continue
+            }
+            let isDir = values?.isDirectory ?? false
             let needed = isDir ? 0o700 : 0o600
             if let attrs = try? fm.attributesOfItem(atPath: url.path),
                let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue {

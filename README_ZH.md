@@ -34,7 +34,7 @@ Signa 是一款开源的 iPhone 本机 IPA 签名工具（支持 **iOS 17.0+**�
 - **流畅迅捷的本机签名与零上传安装** — 基于 `zsign`、OpenSSL 3 与 APFS 克隆实现高速本地签名；搭配轻量无状态 Cloudflare Worker（[`signa-ota-worker`](https://github.com/zwsn/signa-ota-worker)，MIT 协议）提供本机回环 OTA 安装，告别 `backloop.dev`，IPA 全程不离开手机，无需等待远程上传。
 - **完全开源透明** — 客户端采用 GPL-3.0 全量开源，配套清单 Worker 采用 MIT 独立开源；`.p12` 私钥与密码仅保存在系统 Keychain，常用安装包目录直接接入 iOS「文件」App。
 - **打磨到位的签名细节** — 自动识别全权限与通配符描述文件的能力差异，遇到含扩展组件（`.appex`）的应用时清晰给出处理选项；支持对称的 `.dylib` 注入与移除，并在调用系统安装前自动完成签名完整性自检。
-- **兼容 AltStore 等主流社区软件源** — 零内置源，兼容标准 HTTPS AltStore v2（以及 ESign / Feather / Scarlet）JSON 格式软件源，支持后台下载、历史版本选择与源内即时搜索。
+- **兼容 AltStore 等主流社区软件源** — 默认预置可移除的 Signa 官方发布源（`https://udidsign.com/repo/signa.json`），同时兼容标准 HTTPS AltStore v2（以及 ESign / Feather / Scarlet）JSON 格式软件源，支持后台下载、历史版本选择与源内即时搜索。
 
 <p align="center">
   <picture>
@@ -57,7 +57,7 @@ Signa 是一款开源的 iPhone 本机 IPA 签名工具（支持 **iOS 17.0+**�
 | **签名引擎** | 本机 `zsign` + OpenSSL 3 + APFS 克隆 |
 | **安装方式** | 本机回环（`127.0.0.1`）+ 无状态 Cloudflare Worker（约 `1 KB` 清单，IPA 零上传） |
 | **证书兼容** | 任意标准 `.p12` + `.mobileprovision`（全权限与通配符描述文件） |
-| **软件源格式** | AltStore v2、ESign、Feather、Scarlet HTTPS JSON 源（零内置源） |
+| **软件源格式** | 预置可移除官方源 + AltStore v2、ESign、Feather、Scarlet HTTPS JSON 源 |
 | **界面语言** | English、简体中文、العربية（完整 RTL） |
 | **开源协议** | GPL-3.0（iOS 客户端）· MIT（[`signa-ota-worker`](https://github.com/zwsn/signa-ota-worker)） |
 

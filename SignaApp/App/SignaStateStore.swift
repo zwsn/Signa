@@ -25,6 +25,7 @@ final class SignaStateStore: @unchecked Sendable {
         let knownDeviceUDID: String?
         let boundOrderUDID: String?
         let hasCompletedOnboarding: Bool
+        let didSeedOfficialSource: Bool
         let selectedIdentityID: String?
         let selectedProfileUUID: String?
         let apps: [ImportedAppItem]
@@ -63,6 +64,7 @@ final class SignaStateStore: @unchecked Sendable {
         let knownDeviceUDID: String?
         let boundOrderUDID: String?
         let hasCompletedOnboarding: Bool
+        let didSeedOfficialSource: Bool
         let selectedIdentityID: String?
         let selectedProfileUUID: String?
         let apps: [ImportedAppItem]
@@ -165,6 +167,7 @@ final class SignaStateStore: @unchecked Sendable {
             knownDeviceUDID: persisted.knownDeviceUDID ?? persisted.boundOrderUDID,
             boundOrderUDID: persisted.boundOrderUDID,
             hasCompletedOnboarding: inferredOnboardingComplete,
+            didSeedOfficialSource: persisted.didSeedOfficialSource ?? false,
             selectedIdentityID: persisted.selectedIdentityID,
             selectedProfileUUID: persisted.selectedProfileUUID,
             apps: restoredApps,
@@ -180,6 +183,7 @@ final class SignaStateStore: @unchecked Sendable {
         knownDeviceUDID: String?,
         boundOrderUDID: String?,
         hasCompletedOnboarding: Bool,
+        didSeedOfficialSource: Bool = false,
         selectedIdentityID: String?,
         selectedProfileUUID: String?,
         apps: [ImportedAppItem],
@@ -193,6 +197,7 @@ final class SignaStateStore: @unchecked Sendable {
             knownDeviceUDID: knownDeviceUDID,
             boundOrderUDID: boundOrderUDID,
             hasCompletedOnboarding: hasCompletedOnboarding,
+            didSeedOfficialSource: didSeedOfficialSource,
             selectedIdentityID: selectedIdentityID,
             selectedProfileUUID: selectedProfileUUID,
             apps: apps,
@@ -304,6 +309,7 @@ final class SignaStateStore: @unchecked Sendable {
             knownDeviceUDID: snapshot.knownDeviceUDID,
             boundOrderUDID: snapshot.boundOrderUDID,
             hasCompletedOnboarding: snapshot.hasCompletedOnboarding,
+            didSeedOfficialSource: snapshot.didSeedOfficialSource,
             selectedIdentityID: snapshot.selectedIdentityID,
             selectedProfileUUID: snapshot.selectedProfileUUID,
             apps: appRecords,
@@ -364,6 +370,7 @@ private struct PersistedState: Codable {
     let knownDeviceUDID: String?
     let boundOrderUDID: String?
     let hasCompletedOnboarding: Bool?
+    let didSeedOfficialSource: Bool?
     let selectedIdentityID: String?
     let selectedProfileUUID: String?
     let apps: [PersistedAppRecord]

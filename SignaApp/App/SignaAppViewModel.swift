@@ -99,6 +99,7 @@ public final class SignaAppViewModel {
     public var hasCompletedOnboarding: Bool = false {
         didSet { persistState() }
     }
+    private var didSeedOfficialSource: Bool = false
 
     // Apps & signing state
     public var apps: [ImportedAppItem] = [] {
@@ -253,6 +254,7 @@ public final class SignaAppViewModel {
             knownDeviceUDID = loaded.knownDeviceUDID ?? loaded.boundOrderUDID
             udidBox.set(knownDeviceUDID)
             hasCompletedOnboarding = loaded.hasCompletedOnboarding
+            didSeedOfficialSource = loaded.didSeedOfficialSource
             identities = loaded.identities
             selectedIdentityID = loaded.selectedIdentityID
             selectedProfileUUID = loaded.selectedProfileUUID
@@ -261,9 +263,42 @@ public final class SignaAppViewModel {
         }
 
         if shouldPersist {
+            seedOfficialSourceIfNeeded()
             wireBackgroundDownloadCallbacks()
         }
         refreshStorageUsage()
+    }
+
+    public static func isCurrentAppBundleIdentifier(_ bundleIdentifier: String) -> Bool {
+        guard let hostID = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !hostID.isEmpty else {
+            return false
+        }
+        let candidate = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !candidate.isEmpty && candidate.caseInsensitiveCompare(hostID) == .orderedSame
+    }
+
+    private func seedOfficialSourceIfNeeded() {
+        guard !didSeedOfficialSource else { return }
+        didSeedOfficialSource = true
+        let officialURL = SignaDefaults.officialSourceURL
+        if !sources.contains(where: { $0.feedURL == officialURL }) {
+            let official = SubscribedSource(
+                feedURL: officialURL,
+                hostname: officialURL.host ?? "udidsign.com",
+                name: "Signa Official Source",
+                subtitle: "Official releases of Signa",
+                lastRefreshedAt: nil,
+                lastError: nil,
+                feed: nil
+            )
+            sources.append(official)
+            let officialID = official.id
+            Task { @MainActor [weak self] in
+                await self?.refreshSource(id: officialID)
+            }
+        }
+        persistState()
     }
 
     private func wireBackgroundDownloadCallbacks() {
@@ -421,6 +456,7 @@ public final class SignaAppViewModel {
             knownDeviceUDID: knownDeviceUDID,
             boundOrderUDID: boundOrderUDID,
             hasCompletedOnboarding: hasCompletedOnboarding,
+            didSeedOfficialSource: didSeedOfficialSource,
             selectedIdentityID: selectedIdentityID,
             selectedProfileUUID: selectedProfileUUID,
             apps: apps,
@@ -1167,21 +1203,30 @@ public final class SignaAppViewModel {
         otaSessionToken = sessionToken
 
         do {
-            let port = try await loopbackServer.start(servingFileAt: ipaURL, routePath: routePath) { [weak self] entry in
-                Task { @MainActor [weak self] in
-                    guard let self, self.otaSessionToken == sessionToken else { return }
-                    self.otaRequestLogs.append(entry)
-                    if self.otaRequestLogs.count > 50 {
-                        self.otaRequestLogs.removeFirst(self.otaRequestLogs.count - 50)
+            let port = try await loopbackServer.start(
+                servingFileAt: ipaURL,
+                routePath: routePath,
+                onLog: { [weak self] entry in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.otaSessionToken == sessionToken else { return }
+                        self.otaRequestLogs.append(entry)
+                        if self.otaRequestLogs.count > 50 {
+                            self.otaRequestLogs.removeFirst(self.otaRequestLogs.count - 50)
+                        }
                     }
-                    if entry.method == "GET", (entry.statusCode == 200 || entry.statusCode == 206),
-                       var job = self.activeSigningJob,
-                       job.signedIPAURL == ipaURL {
-                        job.bytesTransferred += entry.bytesSent
-                        self.activeSigningJob = job
+                },
+                onProgress: { [weak self] bytesTransferred, totalBytes in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.otaSessionToken == sessionToken else { return }
+                        guard var job = self.activeSigningJob, job.signedIPAURL == ipaURL else { return }
+                        let clamped = totalBytes > 0 ? min(bytesTransferred, totalBytes) : bytesTransferred
+                        if clamped > job.bytesTransferred {
+                            job.bytesTransferred = clamped
+                            self.activeSigningJob = job
+                        }
                     }
                 }
-            }
+            )
 
             beginOTABackgroundTask()
             let manifestURL = try OTAManifestURLBuilder.buildManifestURL(
@@ -1278,6 +1323,7 @@ public final class SignaAppViewModel {
     private func beginOTABackgroundTask() {
         #if canImport(UIKit)
         endOTABackgroundTask()
+        UIApplication.shared.isIdleTimerDisabled = true
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "SignaLocalOTA") { [weak self] in
             Task { @MainActor [weak self] in
                 self?.stopLocalServer()
@@ -1288,6 +1334,7 @@ public final class SignaAppViewModel {
 
     private func endOTABackgroundTask() {
         #if canImport(UIKit)
+        UIApplication.shared.isIdleTimerDisabled = false
         if backgroundTaskID != .invalid {
             UIApplication.shared.endBackgroundTask(backgroundTaskID)
             backgroundTaskID = .invalid
