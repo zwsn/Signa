@@ -1,0 +1,26 @@
+{
+  "images": [
+    {
+      "filename": "retry-stale.svg",
+      "idiom": "universal"
+    },
+    {
+      "filename": "retry-stale-night.svg",
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "properties": {
+    "template-rendering-intent": "original",
+    "preserves-vector-representation": true
+  }
+}

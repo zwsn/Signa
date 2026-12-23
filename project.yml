@@ -1,0 +1,118 @@
+name: Signa
+options:
+  bundleIdPrefix: com.signa
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SIGNA_BUNDLE_ID_BASE: com.signa.app
+packages:
+  SignaCore:
+    path: Packages/SignaCore
+  SignaEngine:
+    path: Packages/SignaEngine
+  SignaInstall:
+    path: Packages/SignaInstall
+targets:
+  Signa:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: SignaApp
+    info:
+      path: SignaApp/App/Info.plist
+      properties:
+        CFBundleDisplayName: Signa
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS App Archive
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.apple.itunes.ipa
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.apple.itunes.ipa
+            UTTypeDescription: iOS App Archive
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - ipa
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.signa.app.deeplink
+            CFBundleURLSchemes:
+              - signa
+        LSApplicationQueriesSchemes:
+          - itms-services
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        NSCameraUsageDescription: "Signa uses the camera to scan one-time certificate sync QR codes."
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    dependencies:
+      - package: SignaCore
+      - package: SignaEngine
+      - package: SignaInstall
+      - target: SignaLiveActivity
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(SIGNA_BUNDLE_ID_BASE)"
+        PRODUCT_NAME: Signa
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: SignaApp/App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES
+  SignaLiveActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: SignaLiveActivity
+      - path: SignaApp/UI/LiveActivity/SignaLiveActivityViews.swift
+      - path: SignaApp/Resources/Localizable.xcstrings
+    info:
+      path: SignaLiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: Signa
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    dependencies:
+      - package: SignaCore
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(SIGNA_BUNDLE_ID_BASE).live-activity"
+        PRODUCT_NAME: SignaLiveActivity
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: SignaLiveActivity/Info.plist
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES

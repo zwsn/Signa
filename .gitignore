@@ -1,0 +1,11 @@
+.DS_Store
+DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+Signa.xcodeproj/
+Local.xcconfig
+*.ipa
+*.p12
+*.mobileprovision

@@ -1,0 +1,30 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSCameraUsageDescription" : {
+      "comment" : "Privacy permission prompt when scanning one-time certificate sync QR codes.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Signa الكاميرا لمسح رموز QR لمرة واحدة لمزامنة الشهادات."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signa uses the camera to scan one-time certificate sync QR codes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signa 需要使用相机扫描一次性证书同步二维码。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

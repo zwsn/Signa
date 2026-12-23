@@ -1,0 +1,149 @@
+import XCTest
+@testable import SignaInstall
+
+final class SignaInstallTests: XCTestCase {
+    func testManifestURLBuilderFormatsAllLoopbackHosts() throws {
+        let base = try XCTUnwrap(URL(string: "https://example.workers.dev"))
+
+        let cases: [(LoopbackHost, String)] = [
+            (.ipv4, "http://127.0.0.1:8787/app.ipa"),
+            (.localhost, "http://localhost:8787/app.ipa"),
+            (.ipv6, "http://[::1]:8787/app.ipa"),
+        ]
+
+        for (host, expectedPkg) in cases {
+            let manifestURL = try OTAManifestURLBuilder.buildManifestURL(
+                OTAManifestRequest(
+                    workerBaseURL: base,
+                    loopbackHost: host,
+                    port: 8787,
+                    packagePath: "/app.ipa",
+                    bundleId: "app.signa.spike",
+                    version: "1.0.0",
+                    title: "Signa Spike"
+                )
+            )
+            let comps = try XCTUnwrap(URLComponents(url: manifestURL, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(comps.scheme, "https")
+            XCTAssertEqual(comps.host, "example.workers.dev")
+            XCTAssertEqual(comps.path, "/manifest.plist")
+            let urlItem = comps.queryItems?.first(where: { $0.name == "url" })?.value
+            XCTAssertEqual(urlItem, expectedPkg)
+            XCTAssertEqual(comps.queryItems?.first(where: { $0.name == "bundleId" })?.value, "app.signa.spike")
+            XCTAssertEqual(comps.queryItems?.first(where: { $0.name == "title" })?.value, "Signa Spike")
+        }
+    }
+
+    func testITMSServicesURLEncodesReservedCharacters() throws {
+        let base = try XCTUnwrap(URL(string: "https://example.workers.dev"))
+        let manifestURL = try OTAManifestURLBuilder.buildManifestURL(
+            OTAManifestRequest(
+                workerBaseURL: base,
+                loopbackHost: .ipv4,
+                port: 9000,
+                bundleId: "app.signa.spike",
+                version: "1.0",
+                title: "Signa & Test"
+            )
+        )
+        let itmsURL = try OTAManifestURLBuilder.buildITMSServicesURL(manifestURL: manifestURL)
+        let raw = itmsURL.absoluteString
+        XCTAssertTrue(raw.hasPrefix("itms-services://?action=download-manifest&url=https%3A%2F%2Fexample.workers.dev%2Fmanifest.plist%3F"))
+        XCTAssertFalse(raw.dropFirst("itms-services://?action=download-manifest&url=".count).contains("&"))
+        XCTAssertFalse(raw.dropFirst("itms-services://?action=download-manifest&url=".count).contains("?"))
+    }
+
+    func testRejectsInsecureWorkerURL() throws {
+        let insecure = try XCTUnwrap(URL(string: "http://example.workers.dev"))
+        XCTAssertThrowsError(
+            try OTAManifestURLBuilder.buildManifestURL(
+                OTAManifestRequest(
+                    workerBaseURL: insecure,
+                    loopbackHost: .ipv4,
+                    port: 8787,
+                    bundleId: "app.signa.spike",
+                    title: "Signa"
+                )
+            )
+        ) { error in
+            XCTAssertEqual(error as? OTAManifestError, .insecureWorkerURL)
+        }
+    }
+
+    func testLoopbackServerSupportsHeadGetRange404And416() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payloadSize = 512 * 1024
+        var payload = Data(count: payloadSize)
+        payload.withUnsafeMutableBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for i in 0..<payloadSize {
+                bytes[i] = UInt8((i * 31 + 17) & 0xFF)
+            }
+        }
+        let fileURL = tempDir.appendingPathComponent("probe.ipa")
+        try payload.write(to: fileURL)
+
+        let server = LoopbackHTTPServer()
+        let port = try await server.start(servingFileAt: fileURL, routePath: "/app.ipa")
+        defer { server.stop() }
+        XCTAssertGreaterThanOrEqual(port, 1024)
+
+        let session = URLSession(configuration: .ephemeral)
+        let ipv4URL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/app.ipa"))
+        let localhostURL = try XCTUnwrap(URL(string: "http://localhost:\(port)/app.ipa"))
+
+        // 1) HEAD
+        var headReq = URLRequest(url: ipv4URL)
+        headReq.httpMethod = "HEAD"
+        let (headData, headResp) = try await session.data(for: headReq)
+        let headHTTP = try XCTUnwrap(headResp as? HTTPURLResponse)
+        XCTAssertEqual(headHTTP.statusCode, 200)
+        XCTAssertEqual(headHTTP.value(forHTTPHeaderField: "Accept-Ranges"), "bytes")
+        XCTAssertEqual(headHTTP.value(forHTTPHeaderField: "Content-Length"), "\(payloadSize)")
+        XCTAssertTrue(headData.isEmpty)
+
+        // 2) GET full via 127.0.0.1
+        let (getData, getResp) = try await session.data(from: ipv4URL)
+        let getHTTP = try XCTUnwrap(getResp as? HTTPURLResponse)
+        XCTAssertEqual(getHTTP.statusCode, 200)
+        XCTAssertEqual(getData, payload)
+
+        // 3) GET full via localhost
+        let (localData, localResp) = try await session.data(from: localhostURL)
+        let localHTTP = try XCTUnwrap(localResp as? HTTPURLResponse)
+        XCTAssertEqual(localHTTP.statusCode, 200)
+        XCTAssertEqual(localData, payload)
+
+        // 4) Range 0-1023
+        var range1 = URLRequest(url: ipv4URL)
+        range1.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        let (r1Data, r1Resp) = try await session.data(for: range1)
+        let r1HTTP = try XCTUnwrap(r1Resp as? HTTPURLResponse)
+        XCTAssertEqual(r1HTTP.statusCode, 206)
+        XCTAssertEqual(r1HTTP.value(forHTTPHeaderField: "Content-Range"), "bytes 0-1023/\(payloadSize)")
+        XCTAssertEqual(r1Data, payload.subdata(in: 0..<1024))
+
+        // 5) Range 1000-1999
+        var range2 = URLRequest(url: ipv4URL)
+        range2.setValue("bytes=1000-1999", forHTTPHeaderField: "Range")
+        let (r2Data, r2Resp) = try await session.data(for: range2)
+        let r2HTTP = try XCTUnwrap(r2Resp as? HTTPURLResponse)
+        XCTAssertEqual(r2HTTP.statusCode, 206)
+        XCTAssertEqual(r2HTTP.value(forHTTPHeaderField: "Content-Range"), "bytes 1000-1999/\(payloadSize)")
+        XCTAssertEqual(r2Data, payload.subdata(in: 1000..<2000))
+
+        // 6) Unknown path -> 404
+        let badPath = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/missing.ipa"))
+        let (_, badPathResp) = try await session.data(from: badPath)
+        XCTAssertEqual((badPathResp as? HTTPURLResponse)?.statusCode, 404)
+
+        // 7) Invalid range -> 416
+        var badRange = URLRequest(url: ipv4URL)
+        badRange.setValue("bytes=\(payloadSize + 100)-\(payloadSize + 200)", forHTTPHeaderField: "Range")
+        let (_, badRangeResp) = try await session.data(for: badRange)
+        XCTAssertEqual((badRangeResp as? HTTPURLResponse)?.statusCode, 416)
+    }
+}
