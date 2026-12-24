@@ -9,6 +9,7 @@ struct SigningDraft {
     var icon: Data?
     var libraries: [URL] = []
     var removedDylibLoadPaths: Set<String> = []
+    var signingOptions: SigningOptions = SigningOptions()
     /// User override for Full Entitlements vs Wildcard (`nil` uses smart default).
     var preferWildcardOverride: Bool?
     /// User override for removing extensions (`nil` uses smart default).
@@ -208,7 +209,8 @@ struct SigningPlan {
             extensionPolicy: extensionPolicy,
             injectedDylibURLs: draft.libraries,
             removedDylibLoadPaths: Array(draft.removedDylibLoadPaths).sorted(),
-            compressionMode: compressionMode
+            compressionMode: compressionMode,
+            signingOptions: draft.signingOptions
         )
     }
 }

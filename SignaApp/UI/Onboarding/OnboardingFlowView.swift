@@ -157,6 +157,7 @@ struct OnboardingFlowView: View {
                             icon: "key",
                             emphasized: true
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -169,6 +170,7 @@ struct OnboardingFlowView: View {
                             icon: "files",
                             emphasized: false
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -266,6 +268,7 @@ private struct OnboardingImportOrSkipView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(SignaTheme.secondary)
                             .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }

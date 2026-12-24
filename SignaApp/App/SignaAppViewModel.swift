@@ -169,6 +169,9 @@ public final class SignaAppViewModel {
     public var defaultCompression: SigningCompressionMode = .fastLocalOTA {
         didSet { persistState() }
     }
+    public var defaultSigningOptions: SigningOptions = SigningOptions() {
+        didSet { persistState() }
+    }
     public var languagePreference: AppLanguagePreference = .system {
         didSet { persistState() }
     }
@@ -249,6 +252,7 @@ public final class SignaAppViewModel {
             defer { isRestoringState = false }
             customManifestWorkerURLString = loaded.customManifestWorkerURLString
             defaultCompression = loaded.defaultCompression
+            defaultSigningOptions = loaded.defaultSigningOptions
             languagePreference = loaded.languagePreference
             boundOrderUDID = loaded.boundOrderUDID
             knownDeviceUDID = loaded.knownDeviceUDID ?? loaded.boundOrderUDID
@@ -452,6 +456,7 @@ public final class SignaAppViewModel {
         stateStore.save(
             customManifestWorkerURLString: customManifestWorkerURLString,
             defaultCompression: defaultCompression,
+            defaultSigningOptions: defaultSigningOptions,
             languagePreference: languagePreference,
             knownDeviceUDID: knownDeviceUDID,
             boundOrderUDID: boundOrderUDID,

@@ -21,6 +21,7 @@ final class SignaStateStore: @unchecked Sendable {
     private struct SaveSnapshot: Sendable {
         let customManifestWorkerURLString: String
         let defaultCompression: SigningCompressionMode
+        let defaultSigningOptions: SigningOptions
         let languagePreference: AppLanguagePreference
         let knownDeviceUDID: String?
         let boundOrderUDID: String?
@@ -60,6 +61,7 @@ final class SignaStateStore: @unchecked Sendable {
     struct LoadedState {
         let customManifestWorkerURLString: String
         let defaultCompression: SigningCompressionMode
+        let defaultSigningOptions: SigningOptions
         let languagePreference: AppLanguagePreference
         let knownDeviceUDID: String?
         let boundOrderUDID: String?
@@ -163,6 +165,7 @@ final class SignaStateStore: @unchecked Sendable {
         return LoadedState(
             customManifestWorkerURLString: customWorker,
             defaultCompression: persisted.defaultCompression,
+            defaultSigningOptions: persisted.defaultSigningOptions ?? SigningOptions(),
             languagePreference: persisted.languagePreference,
             knownDeviceUDID: persisted.knownDeviceUDID ?? persisted.boundOrderUDID,
             boundOrderUDID: persisted.boundOrderUDID,
@@ -179,6 +182,7 @@ final class SignaStateStore: @unchecked Sendable {
     func save(
         customManifestWorkerURLString: String,
         defaultCompression: SigningCompressionMode,
+        defaultSigningOptions: SigningOptions = SigningOptions(),
         languagePreference: AppLanguagePreference,
         knownDeviceUDID: String?,
         boundOrderUDID: String?,
@@ -193,6 +197,7 @@ final class SignaStateStore: @unchecked Sendable {
         let snapshot = SaveSnapshot(
             customManifestWorkerURLString: customManifestWorkerURLString,
             defaultCompression: defaultCompression,
+            defaultSigningOptions: defaultSigningOptions,
             languagePreference: languagePreference,
             knownDeviceUDID: knownDeviceUDID,
             boundOrderUDID: boundOrderUDID,
@@ -305,6 +310,7 @@ final class SignaStateStore: @unchecked Sendable {
             manifestWorkerURLString: nil,
             customManifestWorkerURLString: snapshot.customManifestWorkerURLString,
             defaultCompression: snapshot.defaultCompression,
+            defaultSigningOptions: snapshot.defaultSigningOptions,
             languagePreference: snapshot.languagePreference,
             knownDeviceUDID: snapshot.knownDeviceUDID,
             boundOrderUDID: snapshot.boundOrderUDID,
@@ -366,6 +372,7 @@ private struct PersistedState: Codable {
     let manifestWorkerURLString: String?
     let customManifestWorkerURLString: String?
     let defaultCompression: SigningCompressionMode
+    let defaultSigningOptions: SigningOptions?
     let languagePreference: AppLanguagePreference
     let knownDeviceUDID: String?
     let boundOrderUDID: String?

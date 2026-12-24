@@ -105,4 +105,45 @@ final class SignaCoreTests: XCTestCase {
         let err = SigningEngineError.verificationFailed(report)
         XCTAssertEqual(err.errorDescription, "Missing embedded.mobileprovision")
     }
+
+    func testSigningOptionsCountsDifferencesAndCodable() throws {
+        // 1. Factory defaults: 0 on, 0 differences
+        let factory = SigningOptions.factoryDefaults
+        XCTAssertTrue(factory.isFactoryDefault)
+        XCTAssertEqual(factory.enabledCount, 0)
+        XCTAssertEqual(factory.differenceCount(from: factory), 0)
+        XCTAssertFalse(factory.differs(from: factory))
+
+        // 2. Saved -> inherited (File Sharing + Game Mode): 2 on, 0 differences
+        let saved = SigningOptions(enableFileSharing: true, enableGameMode: true)
+        XCTAssertFalse(saved.isFactoryDefault)
+        XCTAssertEqual(saved.enabledCount, 2)
+        XCTAssertEqual(saved.differenceCount(from: saved), 0)
+        XCTAssertFalse(saved.differs(from: saved))
+
+        // 3. Turn off Game Mode, turn on Liquid Glass: 2 on, 2 differences
+        var overrideTwo = saved
+        overrideTwo.enableGameMode = false
+        overrideTwo.enableLiquidGlass = true
+        XCTAssertEqual(overrideTwo.enabledCount, 2)
+        XCTAssertEqual(overrideTwo.differenceCount(from: saved), 2)
+        XCTAssertTrue(overrideTwo.differs(from: saved))
+
+        // 4. Temporarily turn everything off: 0 on, 2 differences vs saved
+        let tempAllOff = SigningOptions.factoryDefaults
+        XCTAssertEqual(tempAllOff.enabledCount, 0)
+        XCTAssertEqual(tempAllOff.differenceCount(from: saved), 2)
+        XCTAssertTrue(tempAllOff.differs(from: saved))
+
+        // 5. Restore the starting snapshot: 2 on, 0 differences
+        let restored = saved
+        XCTAssertEqual(restored.enabledCount, 2)
+        XCTAssertEqual(restored.differenceCount(from: saved), 0)
+        XCTAssertFalse(restored.differs(from: saved))
+
+        // Codable round-trip
+        let data = try JSONEncoder().encode(overrideTwo)
+        let decoded = try JSONDecoder().decode(SigningOptions.self, from: data)
+        XCTAssertEqual(decoded, overrideTwo)
+    }
 }

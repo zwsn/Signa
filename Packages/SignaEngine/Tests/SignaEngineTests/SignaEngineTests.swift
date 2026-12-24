@@ -518,5 +518,223 @@ final class SignaEngineTests: XCTestCase {
         try FastIPAArchive.extract(zipURL: roSignedIPAURL, to: roExtract)
         XCTAssertTrue(fm.fileExists(atPath: roExtract.appendingPathComponent("Payload/RODemo.app/RODemo").path))
         XCTAssertTrue(fm.fileExists(atPath: roExtract.appendingPathComponent("Payload/RODemo.app/Frameworks/ReadOnly.framework/ReadOnly").path))
+
+        // 11. Scenario G: SigningOptions patching (all 4 ON vs factory defaults) + 7/7 post-sign verification
+        let optsStage = root.appendingPathComponent("opts-unsigned", isDirectory: true)
+        let optsAppDir = optsStage.appendingPathComponent("Payload/OptsDemo.app", isDirectory: true)
+        try fm.createDirectory(at: optsAppDir, withIntermediateDirectories: true)
+
+        let optsExecURL = optsAppDir.appendingPathComponent("OptsDemo")
+        try runTool("/usr/bin/clang", args: ["-arch", "arm64", "-o", optsExecURL.path, mainC.path])
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: optsExecURL.path)
+
+        let optsInfo: [String: Any] = [
+            "CFBundleDisplayName": "OptsDemo",
+            "CFBundleName": "OptsDemo",
+            "CFBundleExecutable": "OptsDemo",
+            "CFBundleIdentifier": "org.signa.optsdemo",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleVersion": "1",
+            "CFBundleURLTypes": [
+                ["CFBundleURLSchemes": ["optsdemo"]],
+            ],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: optsInfo, format: .xml, options: 0)
+            .write(to: optsAppDir.appendingPathComponent("Info.plist"))
+
+        let optsUnsignedIPA = root.appendingPathComponent("OptsDemo.ipa")
+        try FastIPAArchive.archive(directory: optsStage, to: optsUnsignedIPA, compression: .store)
+
+        let optsAppItem = ImportedAppItem(
+            displayName: "OptsDemo",
+            bundleIdentifier: "org.signa.optsdemo",
+            version: "1.0.0",
+            fileSizeBytes: 1024,
+            ipaURL: optsUnsignedIPA
+        )
+
+        // G1: Factory defaults leave Info.plist untouched (URL schemes kept, new keys absent)
+        let defaultOptsReq = SigningRequest(
+            app: optsAppItem,
+            displayName: "OptsDemo Default",
+            bundleIdentifier: "org.signa.optsdemo",
+            version: "1.0.0",
+            identity: identity,
+            profile: profile,
+            extensionPolicy: .removeAll,
+            compressionMode: .fastLocalOTA,
+            signingOptions: .factoryDefaults
+        )
+        let defaultOptsRes = try await engine.sign(defaultOptsReq) { _ in }
+        XCTAssertEqual(defaultOptsRes.verificationReport?.isVerified, true)
+        XCTAssertEqual(defaultOptsRes.verificationReport?.passedCount, 7)
+        let defaultExtract = root.appendingPathComponent("opts-default-extract", isDirectory: true)
+        try FastIPAArchive.extract(zipURL: try XCTUnwrap(defaultOptsRes.signedIPAURL), to: defaultExtract)
+        let defaultPlist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(contentsOf: defaultExtract.appendingPathComponent("Payload/OptsDemo.app/Info.plist")),
+                options: [],
+                format: nil
+            ) as? [String: Any]
+        )
+        XCTAssertNotNil(defaultPlist["CFBundleURLTypes"])
+        XCTAssertNil(defaultPlist["UIFileSharingEnabled"])
+        XCTAssertNil(defaultPlist["LSSupportsOpeningDocumentsInPlace"])
+        XCTAssertNil(defaultPlist["UIDesignRequiresCompatibility"])
+        XCTAssertNil(defaultPlist["LSSupportsGameMode"])
+        XCTAssertNil(defaultPlist["GCSupportsGameMode"])
+
+        // G2: All 4 options enabled patch Info.plist and ensure Mach-O SDK >= 26.0.0
+        let allOn = SigningOptions(
+            enableFileSharing: true,
+            removeURLSchemes: true,
+            enableLiquidGlass: true,
+            enableGameMode: true
+        )
+        let allOnReq = SigningRequest(
+            app: optsAppItem,
+            displayName: "OptsDemo AllOn",
+            bundleIdentifier: "org.signa.optsdemo",
+            version: "1.0.0",
+            identity: identity,
+            profile: profile,
+            extensionPolicy: .removeAll,
+            compressionMode: .fastLocalOTA,
+            signingOptions: allOn
+        )
+        let allOnRes = try await engine.sign(allOnReq) { _ in }
+        XCTAssertEqual(allOnRes.verificationReport?.isVerified, true)
+        XCTAssertEqual(allOnRes.verificationReport?.passedCount, 7)
+        let allOnExtract = root.appendingPathComponent("opts-allon-extract", isDirectory: true)
+        try FastIPAArchive.extract(zipURL: try XCTUnwrap(allOnRes.signedIPAURL), to: allOnExtract)
+        let allOnPlist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(contentsOf: allOnExtract.appendingPathComponent("Payload/OptsDemo.app/Info.plist")),
+                options: [],
+                format: nil
+            ) as? [String: Any]
+        )
+        XCTAssertEqual(allOnPlist["UIFileSharingEnabled"] as? Bool, true)
+        XCTAssertEqual(allOnPlist["LSSupportsOpeningDocumentsInPlace"] as? Bool, true)
+        XCTAssertNil(allOnPlist["CFBundleURLTypes"])
+        XCTAssertEqual(allOnPlist["UIDesignRequiresCompatibility"] as? Bool, false)
+        XCTAssertEqual(allOnPlist["LSSupportsGameMode"] as? Bool, true)
+        XCTAssertEqual(allOnPlist["GCSupportsGameMode"] as? Bool, true)
+
+        let signedExecData = try Data(contentsOf: allOnExtract.appendingPathComponent("Payload/OptsDemo.app/OptsDemo"))
+        if let sdk = readLCBuildVersionSDK(fromThinMachO64: signedExecData) {
+            XCTAssertGreaterThanOrEqual(sdk, SigningOptionsPatcher.sdkVersion26_0_0)
+        }
+    }
+
+    func testSigningOptionsPatcherMachOSDK26() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("SignaSDK26Test-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        func appendU32LE(_ val: UInt32, to data: inout Data) {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendU32BE(_ val: UInt32, to data: inout Data) {
+            var be = val.bigEndian
+            withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+        }
+        func makeThinMachO64(sdk: UInt32) -> Data {
+            var d = Data()
+            // mach_header_64 (32 bytes)
+            appendU32LE(0xFEED_FACF, to: &d) // MH_MAGIC_64
+            appendU32LE(0x0100_000C, to: &d) // CPU_TYPE_ARM64
+            appendU32LE(0, to: &d)           // cpusubtype
+            appendU32LE(2, to: &d)           // MH_EXECUTE
+            appendU32LE(1, to: &d)           // ncmds
+            appendU32LE(24, to: &d)          // sizeofcmds
+            appendU32LE(0, to: &d)           // flags
+            appendU32LE(0, to: &d)           // reserved
+            // LC_BUILD_VERSION (24 bytes)
+            appendU32LE(0x32, to: &d)        // LC_BUILD_VERSION
+            appendU32LE(24, to: &d)          // cmdsize
+            appendU32LE(2, to: &d)           // PLATFORM_IOS
+            appendU32LE(0x0011_0000, to: &d) // minos 17.0
+            appendU32LE(sdk, to: &d)         // sdk
+            appendU32LE(0, to: &d)           // ntools
+            return d
+        }
+
+        // 1. Thin Mach-O with SDK 18.0 -> patched to 26.0
+        let oldURL = root.appendingPathComponent("thin-old")
+        try makeThinMachO64(sdk: 0x0012_0000).write(to: oldURL)
+        let patchedOld = try SigningOptionsPatcher.patchMachOForSDK26(at: oldURL)
+        XCTAssertEqual(patchedOld, 1)
+        XCTAssertEqual(readLCBuildVersionSDK(fromThinMachO64: try Data(contentsOf: oldURL)), SigningOptionsPatcher.sdkVersion26_0_0)
+
+        // 2. Thin Mach-O with SDK 27.0 -> never downgraded
+        let newerURL = root.appendingPathComponent("thin-new")
+        try makeThinMachO64(sdk: 0x001B_0000).write(to: newerURL)
+        let patchedNew = try SigningOptionsPatcher.patchMachOForSDK26(at: newerURL)
+        XCTAssertEqual(patchedNew, 0)
+        XCTAssertEqual(readLCBuildVersionSDK(fromThinMachO64: try Data(contentsOf: newerURL)), 0x001B_0000)
+
+        // 3. Fat Mach-O with two slices (SDK 18.0 + SDK 27.0) -> only slice 0 upgraded
+        let slice0 = makeThinMachO64(sdk: 0x0012_0000)
+        let slice1 = makeThinMachO64(sdk: 0x001B_0000)
+        let slice0Offset: UInt32 = 64
+        let slice1Offset: UInt32 = 128
+        var fat = Data()
+        appendU32BE(0xCAFE_BABE, to: &fat) // FAT_MAGIC
+        appendU32BE(2, to: &fat)           // nfat_arch
+        // fat_arch 0 (20 bytes)
+        appendU32BE(0x0100_000C, to: &fat)
+        appendU32BE(0, to: &fat)
+        appendU32BE(slice0Offset, to: &fat)
+        appendU32BE(UInt32(slice0.count), to: &fat)
+        appendU32BE(0, to: &fat)
+        // fat_arch 1 (20 bytes)
+        appendU32BE(0x0100_000C, to: &fat)
+        appendU32BE(2, to: &fat)
+        appendU32BE(slice1Offset, to: &fat)
+        appendU32BE(UInt32(slice1.count), to: &fat)
+        appendU32BE(0, to: &fat)
+        fat.append(Data(count: Int(slice0Offset) - fat.count))
+        fat.append(slice0)
+        fat.append(Data(count: Int(slice1Offset) - fat.count))
+        fat.append(slice1)
+
+        let fatURL = root.appendingPathComponent("fat-bin")
+        try fat.write(to: fatURL)
+        let patchedFat = try SigningOptionsPatcher.patchMachOForSDK26(at: fatURL)
+        XCTAssertEqual(patchedFat, 1)
+        let afterFat = try Data(contentsOf: fatURL)
+        XCTAssertEqual(
+            readLCBuildVersionSDK(fromThinMachO64: afterFat.subdata(in: Int(slice0Offset)..<Int(slice0Offset) + slice0.count)),
+            SigningOptionsPatcher.sdkVersion26_0_0
+        )
+        XCTAssertEqual(
+            readLCBuildVersionSDK(fromThinMachO64: afterFat.subdata(in: Int(slice1Offset)..<Int(slice1Offset) + slice1.count)),
+            0x001B_0000
+        )
+    }
+
+    private func readLCBuildVersionSDK(fromThinMachO64 data: Data) -> UInt32? {
+        let bytes = Array(data)
+        guard bytes.count >= 32 else { return nil }
+        func u32(_ i: Int) -> UInt32 {
+            UInt32(bytes[i]) | (UInt32(bytes[i + 1]) << 8) | (UInt32(bytes[i + 2]) << 16) | (UInt32(bytes[i + 3]) << 24)
+        }
+        guard u32(0) == 0xFEED_FACF else { return nil }
+        let ncmds = Int(u32(16))
+        var cursor = 32
+        for _ in 0..<ncmds {
+            guard cursor + 8 <= bytes.count else { break }
+            let cmd = u32(cursor)
+            let cmdsize = Int(u32(cursor + 4))
+            guard cmdsize >= 8, cursor + cmdsize <= bytes.count else { break }
+            if cmd == 0x32 && cmdsize >= 24 {
+                return u32(cursor + 16)
+            }
+            cursor += cmdsize
+        }
+        return nil
     }
 }

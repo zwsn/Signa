@@ -225,6 +225,49 @@ public struct IPAImportProgress: Identifiable, Sendable, Equatable {
     }
 }
 
+public struct SigningOptions: Sendable, Equatable, Codable, Hashable {
+    public var enableFileSharing: Bool
+    public var removeURLSchemes: Bool
+    public var enableLiquidGlass: Bool
+    public var enableGameMode: Bool
+
+    public static let factoryDefaults = SigningOptions()
+
+    public init(
+        enableFileSharing: Bool = false,
+        removeURLSchemes: Bool = false,
+        enableLiquidGlass: Bool = false,
+        enableGameMode: Bool = false
+    ) {
+        self.enableFileSharing = enableFileSharing
+        self.removeURLSchemes = removeURLSchemes
+        self.enableLiquidGlass = enableLiquidGlass
+        self.enableGameMode = enableGameMode
+    }
+
+    public var enabledCount: Int {
+        (enableFileSharing ? 1 : 0)
+            + (removeURLSchemes ? 1 : 0)
+            + (enableLiquidGlass ? 1 : 0)
+            + (enableGameMode ? 1 : 0)
+    }
+
+    public var isFactoryDefault: Bool {
+        enabledCount == 0
+    }
+
+    public func differenceCount(from baseline: SigningOptions) -> Int {
+        (enableFileSharing != baseline.enableFileSharing ? 1 : 0)
+            + (removeURLSchemes != baseline.removeURLSchemes ? 1 : 0)
+            + (enableLiquidGlass != baseline.enableLiquidGlass ? 1 : 0)
+            + (enableGameMode != baseline.enableGameMode ? 1 : 0)
+    }
+
+    public func differs(from baseline: SigningOptions) -> Bool {
+        self != baseline
+    }
+}
+
 public struct SigningRequest: Sendable, Equatable {
     public let app: ImportedAppItem
     public var displayName: String
@@ -237,6 +280,7 @@ public struct SigningRequest: Sendable, Equatable {
     public var injectedDylibURLs: [URL]
     public var removedDylibLoadPaths: [String]
     public var compressionMode: SigningCompressionMode
+    public var signingOptions: SigningOptions
 
     public init(
         app: ImportedAppItem,
@@ -249,7 +293,8 @@ public struct SigningRequest: Sendable, Equatable {
         extensionPolicy: ExtensionHandlingPolicy = .removeAll,
         injectedDylibURLs: [URL] = [],
         removedDylibLoadPaths: [String] = [],
-        compressionMode: SigningCompressionMode = .fastLocalOTA
+        compressionMode: SigningCompressionMode = .fastLocalOTA,
+        signingOptions: SigningOptions = SigningOptions()
     ) {
         self.app = app
         self.displayName = displayName
@@ -262,6 +307,7 @@ public struct SigningRequest: Sendable, Equatable {
         self.injectedDylibURLs = injectedDylibURLs
         self.removedDylibLoadPaths = removedDylibLoadPaths
         self.compressionMode = compressionMode
+        self.signingOptions = signingOptions
     }
 }
 

@@ -189,6 +189,9 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             }
         }
 
+        // Apply per-signing / default plist & Mach-O options before zsign computes CodeResources.
+        try SigningOptionsPatcher.apply(request.signingOptions, toAppBundleAt: appBundleURL)
+
         // Phase 3: Sign via MIT zsign + OpenSSL 3.6
         try ensureNotCancelled()
         onProgress(snapshot(phase: .sign, fraction: 0.48))

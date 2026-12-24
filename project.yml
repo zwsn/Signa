@@ -25,8 +25,8 @@ targets:
       path: SignaApp/App/Info.plist
       properties:
         CFBundleDisplayName: Signa
-        CFBundleShortVersionString: "0.2.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "3"
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App Archive
             LSHandlerRank: Alternate
@@ -41,6 +41,13 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - ipa
+          - UTTypeIdentifier: com.apple.mobileprovision
+            UTTypeDescription: iOS Provisioning Profile
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mobileprovision
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: com.signa.app.deeplink
@@ -96,8 +103,8 @@ targets:
       path: SignaLiveActivity/Info.plist
       properties:
         CFBundleDisplayName: Signa
-        CFBundleShortVersionString: "0.2.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "3"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     dependencies:

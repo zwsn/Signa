@@ -11,6 +11,7 @@ import UIKit
 /// 4. 2x2 Language Grid (`System` / `English` / `简体中文` / `العربية`) + B1 About & GPL-3.0
 struct SettingsTabView: View {
     @Environment(SignaAppViewModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
     @State private var copiedTick = 0
     @State private var showCopied = false
     @State private var confirmingClearCache = false
@@ -28,6 +29,7 @@ struct SettingsTabView: View {
                     VStack(spacing: 14) {
                         SignaRootTabHeader(title: "Settings")
                         installServiceCard
+                        signingOptionsCard
                         orderUDIDCard
                         storageCard
                         languageAndAboutCard
@@ -94,6 +96,51 @@ struct SettingsTabView: View {
                     SignaGlyph(name: "next", size: 15, mirrorsInRTL: true)
                         .foregroundStyle(SignaTheme.quiet)
                 }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var signingOptionsCard: some View {
+        let enabledCount = model.defaultSigningOptions.enabledCount
+        let isDefault = enabledCount == 0
+        let mutedBg = scheme == .dark
+            ? Color(red: 0x29 / 255, green: 0x37 / 255, blue: 0x55 / 255)
+            : Color(red: 0xED / 255, green: 0xF1 / 255, blue: 0xF8 / 255)
+
+        return NavigationLink {
+            SigningOptionsSettingsView()
+        } label: {
+            SignaCard(cornerRadius: SignaTheme.cardRadius, padding: 14) {
+                HStack(spacing: 12) {
+                    Image("v2-signing-options")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 44, height: 44)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("Signing Options")
+                                .font(.headline)
+                                .foregroundStyle(SignaTheme.primary)
+                            Text(isDefault ? LocalizedStringKey("Default") : "\(enabledCount) on")
+                                .font(.caption2.bold())
+                                .monospacedDigit()
+                                .foregroundStyle(isDefault ? SignaTheme.secondary : SignaTheme.ink)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(isDefault ? mutedBg : SignaTheme.tint, in: Capsule())
+                        }
+                        Text("Default flags for new signings")
+                            .font(.caption)
+                            .foregroundStyle(SignaTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 6)
+                    SignaGlyph(name: "next", size: 15, mirrorsInRTL: true)
+                        .foregroundStyle(SignaTheme.quiet)
+                }
+                .frame(minHeight: 48)
             }
         }
         .buttonStyle(.plain)

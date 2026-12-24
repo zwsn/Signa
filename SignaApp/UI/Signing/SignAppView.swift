@@ -21,9 +21,13 @@ struct SignAppView: View {
     @State private var showingAddCert = false
     @State private var showingDylibPicker = false
     @State private var showingProgress = false
+    @State private var showingSigningOptions = false
+    @State private var startingGlobalOptions: SigningOptions = SigningOptions()
+    @State private var didSnapshotGlobalOptions = false
     @State private var embeddedDylibs: [EmbeddedDylibInfo] = []
     @State private var iconError: LocalizedStringKey?
     @FocusState private var focus: Field?
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private enum Field { case name, bundle }
     private static let dylibType = UTType(filenameExtension: "dylib") ?? .data
@@ -32,6 +36,10 @@ struct SignAppView: View {
         self.app = app
         self.onVerifiedInstall = onVerifiedInstall
         _draft = State(initialValue: SigningDraft(app: app))
+    }
+
+    private var showSigningOptionsDot: Bool {
+        draft.signingOptions.enabledCount > 0 || draft.signingOptions != startingGlobalOptions
     }
 
     private var plan: SigningPlan {
@@ -100,6 +108,9 @@ struct SignAppView: View {
                     dismiss()
                 }
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                signingOptionsToolbarButton
+            }
         }
         .onChange(of: model.selectedIdentityID) { _, _ in
             draft.preferWildcardOverride = nil
@@ -147,6 +158,12 @@ struct SignAppView: View {
         .sheet(isPresented: $showingAddCert) {
             CertificateImportSheet()
         }
+        .sheet(isPresented: $showingSigningOptions) {
+            SigningOptionsOverrideSheet(
+                appliedOptions: $draft.signingOptions,
+                startingSnapshot: startingGlobalOptions
+            )
+        }
         .fileImporter(
             isPresented: $showingDylibPicker,
             allowedContentTypes: [Self.dylibType, .data],
@@ -177,6 +194,12 @@ struct SignAppView: View {
             )
         }
         .onAppear {
+            if !didSnapshotGlobalOptions {
+                let snapshot = model.defaultSigningOptions
+                startingGlobalOptions = snapshot
+                draft.signingOptions = snapshot
+                didSnapshotGlobalOptions = true
+            }
             if !showingProgress && !model.isSigningInProgress && !model.isServingLocalOTA {
                 model.dismissActiveSigningJob()
             }
@@ -193,6 +216,65 @@ struct SignAppView: View {
                 embeddedDylibs = found
             }
         }
+    }
+
+    private var signingOptionsToolbarButton: some View {
+        let enabledCount = draft.signingOptions.enabledCount
+        let diffCount = draft.signingOptions.differenceCount(from: startingGlobalOptions)
+        let showsDot = showSigningOptionsDot
+
+        return Group {
+            if #available(iOS 26, *) {
+                Button {
+                    focus = nil
+                    showingSigningOptions = true
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image("v2-glyph-gear")
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 24, height: 24)
+                        if showsDot {
+                            Circle()
+                                .fill(SignaTheme.ink)
+                                .frame(width: 9, height: 9)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(SignaTheme.group, lineWidth: contrast == .increased ? 2.2 : 2)
+                                )
+                                .offset(x: 3, y: -2)
+                        }
+                    }
+                    .frame(width: 30, height: 30)
+                }
+                .tint(SignaTheme.primary)
+            } else {
+                SignaCircularGlassButton(
+                    action: {
+                        focus = nil
+                        showingSigningOptions = true
+                    },
+                    accessibilityLabel: "Signing Options"
+                ) {
+                    ZStack(alignment: .topTrailing) {
+                        SignaGlyph(name: "gear", size: 22)
+                        if showsDot {
+                            Circle()
+                                .fill(SignaTheme.ink)
+                                .frame(width: 9, height: 9)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(SignaTheme.group, lineWidth: contrast == .increased ? 2.2 : 2)
+                                )
+                                .offset(x: 3, y: -2)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityLabel("Signing Options")
+        .accessibilityValue(Text("\(enabledCount) enabled, \(diffCount) modified"))
     }
 
     /// V2.1 Variant B: Bare rounded 72 pt App Icon + camera badge aligned cleanly beside above-well labeled fields.
@@ -633,6 +715,120 @@ struct SignAppView: View {
         case .failure:
             break
         }
+    }
+}
+
+/// Locked UI V2.6 Rev 2 · S26-SignGear per-signing sheet:
+/// Edits apply only to this signing draft; Cancel / swipe-dismiss discards edits including any pending restore.
+private struct SigningOptionsOverrideSheet: View {
+    @Binding var appliedOptions: SigningOptions
+    let startingSnapshot: SigningOptions
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var workingOptions: SigningOptions
+    @State private var selectedDetent: PresentationDetent = .large
+
+    init(appliedOptions: Binding<SigningOptions>, startingSnapshot: SigningOptions) {
+        self._appliedOptions = appliedOptions
+        self.startingSnapshot = startingSnapshot
+        self._workingOptions = State(initialValue: appliedOptions.wrappedValue)
+    }
+
+    private var hasDifferences: Bool {
+        workingOptions != startingSnapshot
+    }
+
+    private var sheetBackground: Color {
+        scheme == .dark
+            ? Color(red: 0x11 / 255, green: 0x1C / 255, blue: 0x32 / 255)
+            : Color(red: 0xF6 / 255, green: 0xF8 / 255, blue: 0xFE / 255)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ScrollView {
+                VStack(spacing: 14) {
+                    SigningOptionsScopeBanner(scope: .thisSigningOnly)
+                    SigningOptionsCard(options: $workingOptions, baseline: startingSnapshot)
+                    restoreFooter
+                }
+                .padding(.horizontal, SignaTheme.outerPadding)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+        }
+        .background(sheetBackground.ignoresSafeArea())
+        .presentationDetents([.large, .medium], selection: $selectedDetent)
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(SignaTheme.sheetRadius)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Button("Cancel") {
+                dismiss()
+            }
+            .font(.system(size: 16.5, weight: .regular))
+            .foregroundStyle(SignaTheme.ink)
+            .frame(minWidth: 64, minHeight: SignaTheme.minimumTarget, alignment: .leading)
+            .contentShape(Rectangle())
+
+            Spacer(minLength: 4)
+
+            Text("signing_options.sheet_title")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(SignaTheme.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button {
+                appliedOptions = workingOptions
+                dismiss()
+            } label: {
+                Text("Done")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(SignaTheme.onInk)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 36)
+                    .background(SignaTheme.primaryCapsule, in: Capsule())
+                    .frame(minWidth: 64, minHeight: SignaTheme.minimumTarget, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+
+    private var restoreFooter: some View {
+        Button {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                workingOptions = startingSnapshot
+            }
+        } label: {
+            HStack(spacing: 7) {
+                SignaGlyph(name: "undo", size: 15, mirrorsInRTL: true)
+                Text("Use Global Defaults")
+            }
+            .font(.system(size: 15.5, weight: .semibold))
+            .foregroundStyle(SignaTheme.ink)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+            .background(SignaTheme.tint, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .opacity(hasDifferences ? 1 : 0)
+        .disabled(!hasDifferences)
+        .accessibilityHidden(!hasDifferences)
+        .animation(reduceMotion ? .easeOut(duration: 0.10) : .easeOut(duration: 0.15), value: hasDifferences)
     }
 }
 

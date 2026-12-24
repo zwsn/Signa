@@ -278,6 +278,28 @@
         }
       }
     },
+    "%lld enabled, %lld modified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld enabled, %lld modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开 %lld 项，临时修改 %lld 项"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المفعّل: %lld، المعدّل: %lld"
+          }
+        }
+      }
+    },
     "%lld entitlements": {
       "extractionState": "manual",
       "localizations": {
@@ -584,6 +606,28 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld on": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld on"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开 %lld 项"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المفعّل: %lld"
           }
         }
       }
@@ -1723,6 +1767,28 @@
         }
       }
     },
+    "Ask iOS to optimize gameplay.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask iOS to optimize gameplay."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求 ⁦iOS⁩ 优化游戏表现。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "طلب تحسين أداء الألعاب من ⁦iOS⁩."
+          }
+        }
+      }
+    },
     "Associated Domains": {
       "extractionState": "manual",
       "localizations": {
@@ -2501,6 +2567,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "غيّر معرّف الحزمة أو اختر ملف تعريف مطابقًا."
+          }
+        }
+      }
+    },
+    "Changes here only apply to this signing and won’t alter your defaults in Settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes here only apply to this signing and won’t alter your defaults in Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里的更改只用于本次签名，不会改变「设置」中的默认配置。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تسري التغييرات على هذا التوقيع فقط، ولا تغيّر خياراتك الافتراضية في الإعدادات."
           }
         }
       }
@@ -4480,6 +4568,50 @@
         }
       }
     },
+    "Default Configuration": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Configuration"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认配置"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الإعدادات الافتراضية"
+          }
+        }
+      }
+    },
+    "Default flags for new signings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default flags for new signings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新签名使用的默认选项"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخيارات الافتراضية لكل توقيع جديد"
+          }
+        }
+      }
+    },
     "Delete": {
       "extractionState": "manual",
       "localizations": {
@@ -5160,6 +5292,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "ملف التعريف المضمّن"
+          }
+        }
+      }
+    },
+    "Enable File Sharing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable File Sharing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用文件共享"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تفعيل مشاركة الملفات"
+          }
+        }
+      }
+    },
+    "Enable Game Mode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Game Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用游戏模式"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تفعيل وضع الألعاب"
+          }
+        }
+      }
+    },
+    "Enable Liquid Glass (iOS 26+)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Liquid Glass (⁦iOS 26+⁩)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用液态玻璃（⁦iOS 26+⁩）"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تفعيل الزجاج السائل (⁦iOS 26+⁩)"
           }
         }
       }
@@ -7479,6 +7677,28 @@
         }
       }
     },
+    "Keep links with the original app.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep links with the original app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "避免分身抢占原应用的链接。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "منع النسخة من فتح روابط التطبيق الأصلي."
+          }
+        }
+      }
+    },
     "Keeping %lld extensions.": {
       "extractionState": "manual",
       "localizations": {
@@ -8019,6 +8239,72 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Modified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已临时修改"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مُعدّل"
+          }
+        }
+      }
+    },
+    "Modified · Default Off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modified · Default Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已临时修改 · 默认 关"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مُعدّل · افتراضي متوقف"
+          }
+        }
+      }
+    },
+    "Modified · Default On": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modified · Default On"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已临时修改 · 默认 开"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مُعدّل · افتراضي مفعّل"
           }
         }
       }
@@ -8736,6 +9022,28 @@
         }
       }
     },
+    "Off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "متوقف"
+          }
+        }
+      }
+    },
     "Offline": {
       "extractionState": "manual",
       "localizations": {
@@ -8778,6 +9086,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "لا يوجد اتصال. تعذر التحقق من حالة الإلغاء."
+          }
+        }
+      }
+    },
+    "Older apps may have layout issues.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Older apps may have layout issues."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版应用可能出现布局异常。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "قد يختلّ تنسيق التطبيقات القديمة."
+          }
+        }
+      }
+    },
+    "On": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مفعّل"
           }
         }
       }
@@ -9721,6 +10073,72 @@
         }
       }
     },
+    "Please choose .mobileprovision profile files.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please choose .mobileprovision profile files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 .mobileprovision 格式的描述文件。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يرجى اختيار ملفات توفير بصيغة ⁦.mobileprovision⁩."
+          }
+        }
+      }
+    },
+    "Please choose a .p12 or .pfx certificate file.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please choose a .p12 or .pfx certificate file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 .p12 或 .pfx 格式的证书文件。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يرجى اختيار ملف شهادة بصيغة ⁦.p12⁩ أو ⁦.pfx⁩."
+          }
+        }
+      }
+    },
+    "Please choose a .zip certificate archive.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please choose a .zip certificate archive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 .zip 格式的证书压缩包。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يرجى اختيار أرشيف شهادة بصيغة ⁦.zip⁩."
+          }
+        }
+      }
+    },
     "Please wait…": {
       "extractionState": "manual",
       "localizations": {
@@ -10627,6 +11045,28 @@
         }
       }
     },
+    "Remove URL Schemes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove ⁦URL Schemes⁩"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 ⁦URL Schemes⁩"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إزالة مخططات ⁦URL⁩"
+          }
+        }
+      }
+    },
     "Remove certificate?": {
       "extractionState": "manual",
       "localizations": {
@@ -11098,6 +11538,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "إعادة التعيين للافتراضي"
+          }
+        }
+      }
+    },
+    "Reset to Defaults": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset to Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استعادة الإعدادات الافتراضية"
           }
         }
       }
@@ -11995,6 +12457,28 @@
         }
       }
     },
+    "Show app documents in Files.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show app documents in Files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「文件」中显示应用文档。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عرض مستندات التطبيق في «الملفات»."
+          }
+        }
+      }
+    },
     "Show less": {
       "localizations": {
         "en": {
@@ -12265,6 +12749,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "إعدادات التوقيع الافتراضية"
+          }
+        }
+      }
+    },
+    "Signing Options": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signing Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "签名设置"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "خيارات التوقيع"
           }
         }
       }
@@ -13487,6 +13993,28 @@
         }
       }
     },
+    "These defaults apply to all future signings. If you aren’t sure what an option does, leave it off.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These defaults apply to all future signings. If you aren’t sure what an option does, leave it off."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于之后的每次签名。不确定某项的作用时，请保持关闭。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تسري هذه الإعدادات على كل توقيع جديد. إذا لم تعرف وظيفة خيار ما، فاتركه معطّلًا."
+          }
+        }
+      }
+    },
     "This IPA is invalid or unsupported. Choose a different file.": {
       "extractionState": "manual",
       "localizations": {
@@ -13506,6 +14034,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "ملف IPA غير صالح أو غير مدعوم. اختر ملفًا آخر."
+          }
+        }
+      }
+    },
+    "This Signing Only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Signing Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本次签名生效"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لهذا التوقيع فقط"
           }
         }
       }
@@ -14205,6 +14755,28 @@
         }
       }
     },
+    "Use Global Defaults": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Global Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复全局默认"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدام الإعدادات العامة"
+          }
+        }
+      }
+    },
     "Use Local Zero-Upload": {
       "extractionState": "manual",
       "localizations": {
@@ -14431,6 +15003,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "امسح بالكاميرا أو اختر من الصور"
+          }
+        }
+      }
+    },
+    "Use the new interface style.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the new interface style."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为此应用请求新的界面样式。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدام نمط الواجهة الجديد."
           }
         }
       }
@@ -15578,6 +16172,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "استلم iOS حزمة التحديث. **سيُغلق Signa تلقائيًا** لإكمال تثبيت التحديث."
+          }
+        }
+      }
+    },
+    "signing_options.sheet_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signing Options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "签名选项"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "خيارات التوقيع"
           }
         }
       }
