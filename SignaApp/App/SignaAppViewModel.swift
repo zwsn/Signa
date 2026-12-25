@@ -55,6 +55,12 @@ public enum AddSourceOutcome: Equatable, Sendable {
     case started(pendingID: UUID)
 }
 
+public enum IPAImportFailure: Equatable, Sendable {
+    case invalidIPA
+    case downloadFailed
+    case fileImportFailed
+}
+
 private final class LockedStringBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: String?
@@ -201,6 +207,7 @@ public final class SignaAppViewModel {
 
     // Error feedback
     public var lastBannerError: String?
+    public var lastIPAImportFailure: IPAImportFailure?
 
     private let signingEngine: SignaSigningEngineProtocol
     private let keychainStore: KeychainStoreProtocol
@@ -1361,6 +1368,7 @@ public final class SignaAppViewModel {
         selectedTab = .apps
         libraryFilter = .library
         lastBannerError = nil
+        lastIPAImportFailure = nil
         SignaHaptics.downloadStarted()
         activeImportTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1370,7 +1378,16 @@ public final class SignaAppViewModel {
                 SignaHaptics.downloadCompleted()
             } catch is CancellationError {
                 // User cancelled intentionally.
+            } catch is IPAInspectorError {
+                self.lastIPAImportFailure = .invalidIPA
+                self.lastBannerError = IPAInspectorError.invalidZipArchive.errorDescription
+                SignaHaptics.downloadFailed()
+            } catch is URLError, is SignaNetworkError, is SourceParserError {
+                self.lastIPAImportFailure = .downloadFailed
+                self.lastBannerError = "Couldn’t download this IPA. Check the HTTPS URL and try again."
+                SignaHaptics.downloadFailed()
             } catch {
+                self.lastIPAImportFailure = url.isFileURL ? .fileImportFailed : .downloadFailed
                 self.lastBannerError = error.localizedDescription
                 SignaHaptics.downloadFailed()
             }

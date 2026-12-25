@@ -11,11 +11,24 @@ struct AppsTabView: View {
     @State private var searchQuery = ""
     @State private var showingFileImporter = false
     @State private var showingURLImporter = false
-    @State private var importError: String?
+    @State private var importError: ImportAlertMessage?
     @State private var pendingDeleteApp: ImportedAppItem?
     @State private var path = NavigationPath()
 
-    private static let ipaType = UTType(filenameExtension: "ipa") ?? .data
+    private enum ImportAlertMessage {
+        case localized(LocalizedStringKey)
+        case verbatim(String)
+    }
+
+    private static let ipaContentTypes: [UTType] = {
+        var types: [UTType] = []
+        for candidate in [UTType("com.apple.itunes.ipa"), UTType(filenameExtension: "ipa")] {
+            if let candidate, !types.contains(candidate) {
+                types.append(candidate)
+            }
+        }
+        return types
+    }()
 
     private var libraryCount: Int {
         model.apps.filter { !$0.isSigned }.count
@@ -181,13 +194,25 @@ struct AppsTabView: View {
             .toolbar(.hidden, for: .navigationBar)
             .fileImporter(
                 isPresented: $showingFileImporter,
-                allowedContentTypes: [Self.ipaType, .zip, .data],
+                allowedContentTypes: Self.ipaContentTypes,
                 allowsMultipleSelection: false,
                 onCompletion: handleFileImport
             )
             .sheet(isPresented: $showingURLImporter) {
                 IPAURLSheet()
                     .presentationDetents([.medium])
+            }
+            .onChange(of: model.lastIPAImportFailure) { _, failure in
+                guard let failure else { return }
+                switch failure {
+                case .invalidIPA:
+                    importError = .localized("This IPA is invalid or unsupported. Choose a different file.")
+                case .downloadFailed:
+                    importError = .localized("Couldn’t download this IPA. Check the HTTPS URL and try again.")
+                case .fileImportFailed:
+                    importError = .localized("Couldn’t import this IPA. Check the file and available storage.")
+                }
+                model.lastIPAImportFailure = nil
             }
             .alert(
                 "Import failed",
@@ -198,7 +223,14 @@ struct AppsTabView: View {
             ) {
                 Button("Done", role: .cancel) { importError = nil }
             } message: {
-                Text(importError ?? "")
+                switch importError {
+                case .localized(let key):
+                    Text(key)
+                case .verbatim(let text):
+                    Text(verbatim: text)
+                case nil:
+                    Text(verbatim: "")
+                }
             }
             .navigationDestination(for: AppsDestination.self) { dest in
                 switch dest {
@@ -286,10 +318,14 @@ struct AppsTabView: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
+            guard url.pathExtension.lowercased() == "ipa" else {
+                importError = .localized("Choose a file with the .ipa extension.")
+                return
+            }
             model.startBackgroundIPAImport(from: url)
         case .failure(let error):
             if (error as? CocoaError)?.code != .userCancelled {
-                importError = error.localizedDescription
+                importError = .verbatim(error.localizedDescription)
             }
         }
     }

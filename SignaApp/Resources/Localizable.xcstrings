@@ -14722,6 +14722,28 @@
         }
       }
     },
+    "This link does not point to a valid .ipa file.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This link does not point to a valid .ipa file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该链接指向的不是有效的 .ipa 文件。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "هذا الرابط لا يشير إلى ملف ⁦.ipa⁩ صالح."
+          }
+        }
+      }
+    },
     "This listing changed. Reopen it from Sources.": {
       "extractionState": "manual",
       "localizations": {
