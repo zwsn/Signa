@@ -6891,6 +6891,28 @@
         }
       }
     },
+    "Import an .ipa file or download one from Sources to sign it on this iPhone.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import an .ipa file or download one from Sources to sign it on this iPhone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入 .ipa 文件，或从软件源下载应用，即可在此 iPhone 上签名。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استورد ملف ⁦.ipa⁩ أو نزّل تطبيقًا من المصادر لتوقيعه على هذا الـ iPhone."
+          }
+        }
+      }
+    },
     "Import an IPA from Files or a link. You can add a certificate before signing.": {
       "extractionState": "manual",
       "localizations": {
