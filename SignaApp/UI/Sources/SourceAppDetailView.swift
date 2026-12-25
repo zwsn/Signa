@@ -181,17 +181,24 @@ struct SourceAppDetailView: View {
         Group {
             if let download = downloadState {
                 HStack(spacing: 12) {
-                    ProgressView(value: download.fractionCompleted)
-                        .tint(SignaTheme.ink)
                     if let fraction = download.fractionCompleted {
+                        ProgressView(value: fraction)
+                            .tint(SignaTheme.ink)
+                            .frame(maxWidth: .infinity)
                         Text(fraction, format: .percent.precision(.fractionLength(0)))
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(SignaTheme.primary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else {
+                        ProgressView()
+                            .tint(SignaTheme.ink)
                         Text("Downloading…")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(SignaTheme.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
                     }
                     Button {
                         model.cancelSourceDownload(key: download.key)
@@ -202,9 +209,11 @@ struct SourceAppDetailView: View {
                         foreground: SignaTheme.block,
                         background: SignaTheme.blockBg
                     ))
+                    .layoutPriority(1)
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: SignaTheme.capsuleHeight)
+                .padding(.leading, 18)
+                .padding(.trailing, 8)
+                .frame(maxWidth: .infinity, minHeight: SignaTheme.capsuleHeight)
                 .background(SignaTheme.group, in: Capsule())
                 .overlay(Capsule().strokeBorder(SignaTheme.ink.opacity(0.22), lineWidth: 1))
             } else {
