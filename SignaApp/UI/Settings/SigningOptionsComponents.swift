@@ -1,7 +1,7 @@
 import SignaCore
 import SwiftUI
 
-/// Locked UI V2.6 Rev 2 scope banner shared by Settings (cobalt) and Sign App gear sheet (teal).
+/// Locked UI V2.6 Rev 3 scope banner shared by Settings (cobalt) and Sign App gear sheet (teal).
 struct SigningOptionsScopeBanner: View {
     enum Scope {
         case defaultConfiguration
@@ -170,44 +170,80 @@ struct SigningOptionsScopeBanner: View {
     }
 }
 
-/// Shared 4-option opaque card in exact locked UI V2.6 Rev 2 order.
-/// When `baseline` is provided (Sign App per-signing sheet), each row reserves a fixed-height
-/// `Modified` pill slot below the switch so toggling never causes vertical row shift.
+/// Shared 5 + 1 two-card opaque layout in exact locked UI V2.6 Rev 3 order.
+/// When `baseline` is provided (Sign App per-signing sheet), all 6 rows reserve a fixed-height
+/// `Modified` pill slot below the switch so toggling never causes vertical displacement.
 struct SigningOptionsCard: View {
     @Binding var options: SigningOptions
     var baseline: SigningOptions? = nil
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private static let liquidGlassFooterKey: LocalizedStringKey = "Forces iOS 26 Liquid Glass for apps that haven’t adopted it. Depending on the app’s UI framework, this may have no effect and older apps may show layout issues."
 
     var body: some View {
-        SignaCard(cornerRadius: SignaTheme.cardRadius, padding: 0) {
-            VStack(spacing: 0) {
-                optionRow(
-                    isOn: $options.enableFileSharing,
-                    title: "Enable File Sharing",
-                    helper: "Show app documents in Files.",
-                    baselineValue: baseline?.enableFileSharing
-                )
-                rowDivider
-                optionRow(
-                    isOn: $options.removeURLSchemes,
-                    title: "Remove URL Schemes",
-                    helper: "Keep links with the original app.",
-                    baselineValue: baseline?.removeURLSchemes
-                )
-                rowDivider
-                optionRow(
-                    isOn: $options.enableLiquidGlass,
-                    title: "Enable Liquid Glass (iOS 26+)",
-                    helper: "Use the new interface style.",
-                    infoNote: "Older apps may have layout issues.",
-                    baselineValue: baseline?.enableLiquidGlass
-                )
-                rowDivider
-                optionRow(
-                    isOn: $options.enableGameMode,
-                    title: "Enable Game Mode",
-                    helper: "Ask iOS to optimize gameplay.",
-                    baselineValue: baseline?.enableGameMode
-                )
+        VStack(alignment: .leading, spacing: 11) {
+            SignaCard(cornerRadius: SignaTheme.cardRadius, padding: 0) {
+                VStack(spacing: 0) {
+                    SigningOptionRow(
+                        isOn: $options.enableFileSharing,
+                        title: "Enable File Sharing",
+                        helper: "Show app documents in Files.",
+                        minHeight: 68,
+                        baselineValue: baseline?.enableFileSharing
+                    )
+                    rowDivider
+                    SigningOptionRow(
+                        isOn: $options.removeURLSchemes,
+                        title: "Remove URL Schemes",
+                        helper: "Keep links with the original app.",
+                        minHeight: 68,
+                        baselineValue: baseline?.removeURLSchemes
+                    )
+                    rowDivider
+                    SigningOptionRow(
+                        isOn: $options.allowProMotion,
+                        title: "Allow 120Hz ProMotion",
+                        helper: "Lift the 60Hz limit on devices that support ProMotion.",
+                        minHeight: 68,
+                        baselineValue: baseline?.allowProMotion
+                    )
+                    rowDivider
+                    SigningOptionRow(
+                        isOn: $options.enableGameMode,
+                        title: "Enable Game Mode",
+                        helper: "Let iOS recognize this app as a game and turn on Game Mode on launch.",
+                        minHeight: 68,
+                        baselineValue: baseline?.enableGameMode
+                    )
+                    rowDivider
+                    SigningOptionRow(
+                        isOn: $options.enableIPadFullscreen,
+                        title: "iPad Fullscreen",
+                        helper: "Run iPhone apps full screen on iPad without black borders.",
+                        minHeight: 68,
+                        baselineValue: baseline?.enableIPadFullscreen
+                    )
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                SignaCard(cornerRadius: SignaTheme.cardRadius, padding: 0) {
+                    SigningOptionRow(
+                        isOn: $options.enableLiquidGlass,
+                        title: "Force Liquid Glass (iOS 26+)",
+                        helper: nil,
+                        minHeight: 64,
+                        baselineValue: baseline?.enableLiquidGlass,
+                        accessibilityHintKey: Self.liquidGlassFooterKey
+                    )
+                }
+
+                Text(Self.liquidGlassFooterKey)
+                    .font(.system(size: 13.2, weight: .regular))
+                    .foregroundStyle(contrast == .increased ? SignaTheme.secondary : SignaTheme.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 15)
+                    .accessibilityHidden(true)
             }
         }
         .sensoryFeedback(.selection, trigger: options)
@@ -217,30 +253,15 @@ struct SigningOptionsCard: View {
         Divider()
             .padding(.horizontal, 15)
     }
-
-    private func optionRow(
-        isOn: Binding<Bool>,
-        title: LocalizedStringKey,
-        helper: LocalizedStringKey,
-        infoNote: LocalizedStringKey? = nil,
-        baselineValue: Bool?
-    ) -> some View {
-        SigningOptionRow(
-            isOn: isOn,
-            title: title,
-            helper: helper,
-            infoNote: infoNote,
-            baselineValue: baselineValue
-        )
-    }
 }
 
 private struct SigningOptionRow: View {
     @Binding var isOn: Bool
     let title: LocalizedStringKey
-    let helper: LocalizedStringKey
-    let infoNote: LocalizedStringKey?
+    let helper: LocalizedStringKey?
+    var minHeight: CGFloat = 68
     let baselineValue: Bool?
+    var accessibilityHintKey: LocalizedStringKey? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -288,12 +309,13 @@ private struct SigningOptionRow: View {
                                 modifiedPill
                             }
                         }
+                        .frame(minWidth: baselineValue != nil ? 61 : 51, minHeight: baselineValue != nil ? 56 : 31, alignment: .trailing)
                     }
                 }
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -301,6 +323,7 @@ private struct SigningOptionRow: View {
         .accessibilityRemoveTraits(.isButton)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(accessibilityValueText)
+        .accessibilityHint(accessibilityHintKey.map { Text($0) } ?? Text(verbatim: ""))
     }
 
     private var copyStack: some View {
@@ -309,20 +332,11 @@ private struct SigningOptionRow: View {
                 .font(.system(size: 16.5, weight: .semibold))
                 .foregroundStyle(SignaTheme.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(helper)
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(SignaTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let infoNote {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    SignaGlyph(name: "info", size: 13)
-                        .foregroundStyle(SignaTheme.quiet)
-                    Text(infoNote)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(SignaTheme.quiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.top, 2)
+            if let helper {
+                Text(helper)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(SignaTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

@@ -1627,6 +1627,28 @@
         }
       }
     },
+    "Allow 120Hz ProMotion": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow ⁦120Hz⁩ ⁦ProMotion⁩"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 ⁦120Hz⁩ 高刷"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إتاحة ⁦120Hz⁩ مع ⁦ProMotion⁩"
+          }
+        }
+      }
+    },
     "An insecure redirect was blocked. Check the HTTPS link.": {
       "extractionState": "manual",
       "localizations": {
@@ -6047,6 +6069,50 @@
         }
       }
     },
+    "Force Liquid Glass (iOS 26+)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Force Liquid Glass (⁦iOS 26+⁩)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制启用液态玻璃（⁦iOS 26+⁩）"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فرض الزجاج السائل (⁦iOS 26+⁩)"
+          }
+        }
+      }
+    },
+    "Forces iOS 26 Liquid Glass for apps that haven’t adopted it. Depending on the app’s UI framework, this may have no effect and older apps may show layout issues.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forces ⁦iOS 26⁩ Liquid Glass for apps that haven’t adopted it. Depending on the app’s UI framework, this may have no effect and older apps may show layout issues."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制为未适配应用启用 ⁦iOS 26⁩ 液态玻璃效果。由于应用使用的界面框架不同，该选项不一定生效，部分旧版应用也可能出现布局异常。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفرض الزجاج السائل في ⁦iOS 26⁩ على التطبيقات التي لم تعتمده بعد. قد لا يظهر أي تغيير بحسب إطار عمل الواجهة، وقد يختلّ تنسيق بعض التطبيقات القديمة."
+          }
+        }
+      }
+    },
     "Forgot Order ID?": {
       "extractionState": "manual",
       "localizations": {
@@ -8200,6 +8266,28 @@
         }
       }
     },
+    "Let iOS recognize this app as a game and turn on Game Mode on launch.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Let ⁦iOS⁩ recognize this app as a game and turn on Game Mode on launch."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开应用时，让 ⁦iOS⁩ 识别为游戏并自动开启游戏模式。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "السماح لـ ⁦iOS⁩ بالتعرّف على التطبيق كلعبة وتشغيل وضع الألعاب تلقائيًا عند فتحه."
+          }
+        }
+      }
+    },
     "Library": {
       "extractionState": "manual",
       "localizations": {
@@ -8219,6 +8307,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "المكتبة"
+          }
+        }
+      }
+    },
+    "Lift the 60Hz limit on devices that support ProMotion.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lift the ⁦60Hz⁩ limit on devices that support ⁦ProMotion⁩."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在支持 ⁦ProMotion⁩ 的设备上解除 ⁦60Hz⁩ 限制。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يلغي حدّ ⁦60Hz⁩ على الأجهزة التي تدعم ⁦ProMotion⁩."
           }
         }
       }
@@ -12256,6 +12366,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "ملغاة"
+          }
+        }
+      }
+    },
+    "Run iPhone apps full screen on iPad without black borders.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run ⁦iPhone⁩ apps full screen on ⁦iPad⁩ without black borders."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 ⁦iPhone⁩ 应用在 ⁦iPad⁩ 上全屏显示，去除四周黑边。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يعرض تطبيقات ⁦iPhone⁩ بملء شاشة ⁦iPad⁩ من دون حواف سوداء."
           }
         }
       }
@@ -16832,6 +16964,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "استلم iOS حزمة التحديث. **سيُغلق Signa تلقائيًا** لإكمال تثبيت التحديث."
+          }
+        }
+      }
+    },
+    "iPad Fullscreen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⁦iPad⁩ Fullscreen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⁦iPad⁩ 全屏"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ملء الشاشة على ⁦iPad⁩"
           }
         }
       }

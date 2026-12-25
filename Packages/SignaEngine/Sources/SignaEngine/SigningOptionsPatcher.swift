@@ -44,14 +44,28 @@ public enum SigningOptionsPatcher {
             }
         }
 
-        if options.enableLiquidGlass {
-            plist["UIDesignRequiresCompatibility"] = false
+        if options.allowProMotion {
+            plist["CADisableMinimumFrameDurationOnPhone"] = true
             didModifyPlist = true
         }
 
         if options.enableGameMode {
             plist["LSSupportsGameMode"] = true
             plist["GCSupportsGameMode"] = true
+            didModifyPlist = true
+        }
+
+        if options.enableIPadFullscreen {
+            var families = (plist["UIDeviceFamily"] as? [Int]) ?? [1]
+            if !families.contains(1) { families.append(1) }
+            if !families.contains(2) { families.append(2) }
+            plist["UIDeviceFamily"] = families
+            plist["UIRequiresFullScreen"] = true
+            didModifyPlist = true
+        }
+
+        if options.enableLiquidGlass {
+            plist["UIDesignRequiresCompatibility"] = false
             didModifyPlist = true
         }
 

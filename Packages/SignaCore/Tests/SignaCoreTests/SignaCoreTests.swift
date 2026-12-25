@@ -135,7 +135,30 @@ final class SignaCoreTests: XCTestCase {
         XCTAssertEqual(tempAllOff.differenceCount(from: saved), 2)
         XCTAssertTrue(tempAllOff.differs(from: saved))
 
-        // 5. Restore the starting snapshot: 2 on, 0 differences
+        // 5. Invert all 6 starting values: 4 on, 6 differences
+        let inverted = SigningOptions(
+            enableFileSharing: !saved.enableFileSharing,
+            removeURLSchemes: !saved.removeURLSchemes,
+            allowProMotion: !saved.allowProMotion,
+            enableGameMode: !saved.enableGameMode,
+            enableIPadFullscreen: !saved.enableIPadFullscreen,
+            enableLiquidGlass: !saved.enableLiquidGlass
+        )
+        XCTAssertEqual(inverted.enabledCount, 4)
+        XCTAssertEqual(inverted.differenceCount(from: saved), 6)
+
+        // 6. All 6 enabled
+        let allSix = SigningOptions(
+            enableFileSharing: true,
+            removeURLSchemes: true,
+            allowProMotion: true,
+            enableGameMode: true,
+            enableIPadFullscreen: true,
+            enableLiquidGlass: true
+        )
+        XCTAssertEqual(allSix.enabledCount, 6)
+
+        // 7. Restore the starting snapshot: 2 on, 0 differences
         let restored = saved
         XCTAssertEqual(restored.enabledCount, 2)
         XCTAssertEqual(restored.differenceCount(from: saved), 0)
@@ -145,5 +168,14 @@ final class SignaCoreTests: XCTestCase {
         let data = try JSONEncoder().encode(overrideTwo)
         let decoded = try JSONDecoder().decode(SigningOptions.self, from: data)
         XCTAssertEqual(decoded, overrideTwo)
+
+        // Legacy v0.3.0 4-key JSON migration check
+        let legacyJSON = Data(#"{"enableFileSharing":true,"removeURLSchemes":false,"enableLiquidGlass":false,"enableGameMode":true}"#.utf8)
+        let migrated = try JSONDecoder().decode(SigningOptions.self, from: legacyJSON)
+        XCTAssertTrue(migrated.enableFileSharing)
+        XCTAssertTrue(migrated.enableGameMode)
+        XCTAssertFalse(migrated.allowProMotion)
+        XCTAssertFalse(migrated.enableIPadFullscreen)
+        XCTAssertEqual(migrated.enabledCount, 2)
     }
 }

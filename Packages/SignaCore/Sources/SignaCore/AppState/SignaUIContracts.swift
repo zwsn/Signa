@@ -228,28 +228,56 @@ public struct IPAImportProgress: Identifiable, Sendable, Equatable {
 public struct SigningOptions: Sendable, Equatable, Codable, Hashable {
     public var enableFileSharing: Bool
     public var removeURLSchemes: Bool
-    public var enableLiquidGlass: Bool
+    public var allowProMotion: Bool
     public var enableGameMode: Bool
+    public var enableIPadFullscreen: Bool
+    public var enableLiquidGlass: Bool
 
     public static let factoryDefaults = SigningOptions()
 
     public init(
         enableFileSharing: Bool = false,
         removeURLSchemes: Bool = false,
-        enableLiquidGlass: Bool = false,
-        enableGameMode: Bool = false
+        allowProMotion: Bool = false,
+        enableGameMode: Bool = false,
+        enableIPadFullscreen: Bool = false,
+        enableLiquidGlass: Bool = false
     ) {
         self.enableFileSharing = enableFileSharing
         self.removeURLSchemes = removeURLSchemes
-        self.enableLiquidGlass = enableLiquidGlass
+        self.allowProMotion = allowProMotion
         self.enableGameMode = enableGameMode
+        self.enableIPadFullscreen = enableIPadFullscreen
+        self.enableLiquidGlass = enableLiquidGlass
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enableFileSharing
+        case removeURLSchemes
+        case allowProMotion
+        case enableGameMode
+        case enableIPadFullscreen
+        case enableLiquidGlass
+    }
+
+    /// Backward-compatible decoder: legacy v0.3.0 JSON containing only 4 keys defaults new flags to `false`.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enableFileSharing = try container.decodeIfPresent(Bool.self, forKey: .enableFileSharing) ?? false
+        self.removeURLSchemes = try container.decodeIfPresent(Bool.self, forKey: .removeURLSchemes) ?? false
+        self.allowProMotion = try container.decodeIfPresent(Bool.self, forKey: .allowProMotion) ?? false
+        self.enableGameMode = try container.decodeIfPresent(Bool.self, forKey: .enableGameMode) ?? false
+        self.enableIPadFullscreen = try container.decodeIfPresent(Bool.self, forKey: .enableIPadFullscreen) ?? false
+        self.enableLiquidGlass = try container.decodeIfPresent(Bool.self, forKey: .enableLiquidGlass) ?? false
     }
 
     public var enabledCount: Int {
         (enableFileSharing ? 1 : 0)
             + (removeURLSchemes ? 1 : 0)
-            + (enableLiquidGlass ? 1 : 0)
+            + (allowProMotion ? 1 : 0)
             + (enableGameMode ? 1 : 0)
+            + (enableIPadFullscreen ? 1 : 0)
+            + (enableLiquidGlass ? 1 : 0)
     }
 
     public var isFactoryDefault: Bool {
@@ -259,8 +287,10 @@ public struct SigningOptions: Sendable, Equatable, Codable, Hashable {
     public func differenceCount(from baseline: SigningOptions) -> Int {
         (enableFileSharing != baseline.enableFileSharing ? 1 : 0)
             + (removeURLSchemes != baseline.removeURLSchemes ? 1 : 0)
-            + (enableLiquidGlass != baseline.enableLiquidGlass ? 1 : 0)
+            + (allowProMotion != baseline.allowProMotion ? 1 : 0)
             + (enableGameMode != baseline.enableGameMode ? 1 : 0)
+            + (enableIPadFullscreen != baseline.enableIPadFullscreen ? 1 : 0)
+            + (enableLiquidGlass != baseline.enableLiquidGlass ? 1 : 0)
     }
 
     public func differs(from baseline: SigningOptions) -> Bool {

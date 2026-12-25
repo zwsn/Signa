@@ -519,7 +519,7 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: roExtract.appendingPathComponent("Payload/RODemo.app/RODemo").path))
         XCTAssertTrue(fm.fileExists(atPath: roExtract.appendingPathComponent("Payload/RODemo.app/Frameworks/ReadOnly.framework/ReadOnly").path))
 
-        // 11. Scenario G: SigningOptions patching (all 4 ON vs factory defaults) + 7/7 post-sign verification
+        // 11. Scenario G: SigningOptions patching (all 6 ON vs factory defaults) + 7/7 post-sign verification
         let optsStage = root.appendingPathComponent("opts-unsigned", isDirectory: true)
         let optsAppDir = optsStage.appendingPathComponent("Payload/OptsDemo.app", isDirectory: true)
         try fm.createDirectory(at: optsAppDir, withIntermediateDirectories: true)
@@ -535,6 +535,7 @@ final class SignaEngineTests: XCTestCase {
             "CFBundleIdentifier": "org.signa.optsdemo",
             "CFBundleShortVersionString": "1.0.0",
             "CFBundleVersion": "1",
+            "UIDeviceFamily": [1],
             "CFBundleURLTypes": [
                 ["CFBundleURLSchemes": ["optsdemo"]],
             ],
@@ -580,16 +581,21 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertNotNil(defaultPlist["CFBundleURLTypes"])
         XCTAssertNil(defaultPlist["UIFileSharingEnabled"])
         XCTAssertNil(defaultPlist["LSSupportsOpeningDocumentsInPlace"])
+        XCTAssertNil(defaultPlist["CADisableMinimumFrameDurationOnPhone"])
         XCTAssertNil(defaultPlist["UIDesignRequiresCompatibility"])
         XCTAssertNil(defaultPlist["LSSupportsGameMode"])
         XCTAssertNil(defaultPlist["GCSupportsGameMode"])
+        XCTAssertNil(defaultPlist["UIRequiresFullScreen"])
+        XCTAssertEqual(defaultPlist["UIDeviceFamily"] as? [Int], [1])
 
-        // G2: All 4 options enabled patch Info.plist and ensure Mach-O SDK >= 26.0.0
+        // G2: All 6 options enabled patch Info.plist and ensure Mach-O SDK >= 26.0.0
         let allOn = SigningOptions(
             enableFileSharing: true,
             removeURLSchemes: true,
-            enableLiquidGlass: true,
-            enableGameMode: true
+            allowProMotion: true,
+            enableGameMode: true,
+            enableIPadFullscreen: true,
+            enableLiquidGlass: true
         )
         let allOnReq = SigningRequest(
             app: optsAppItem,
@@ -617,9 +623,12 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertEqual(allOnPlist["UIFileSharingEnabled"] as? Bool, true)
         XCTAssertEqual(allOnPlist["LSSupportsOpeningDocumentsInPlace"] as? Bool, true)
         XCTAssertNil(allOnPlist["CFBundleURLTypes"])
-        XCTAssertEqual(allOnPlist["UIDesignRequiresCompatibility"] as? Bool, false)
+        XCTAssertEqual(allOnPlist["CADisableMinimumFrameDurationOnPhone"] as? Bool, true)
         XCTAssertEqual(allOnPlist["LSSupportsGameMode"] as? Bool, true)
         XCTAssertEqual(allOnPlist["GCSupportsGameMode"] as? Bool, true)
+        XCTAssertEqual(allOnPlist["UIDeviceFamily"] as? [Int], [1, 2])
+        XCTAssertEqual(allOnPlist["UIRequiresFullScreen"] as? Bool, true)
+        XCTAssertEqual(allOnPlist["UIDesignRequiresCompatibility"] as? Bool, false)
 
         let signedExecData = try Data(contentsOf: allOnExtract.appendingPathComponent("Payload/OptsDemo.app/OptsDemo"))
         if let sdk = readLCBuildVersionSDK(fromThinMachO64: signedExecData) {

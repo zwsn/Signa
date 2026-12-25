@@ -1,7 +1,7 @@
 import SignaCore
 import SwiftUI
 
-/// Locked UI V2.6 Rev 2 · S26-Settings pushed page:
+/// Locked UI V2.6 Rev 3 · S26-Settings pushed page:
 /// Persistent defaults applied to all future signings. Changes take effect immediately.
 struct SigningOptionsSettingsView: View {
     @Environment(SignaAppViewModel.self) private var model
