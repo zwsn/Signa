@@ -976,31 +976,41 @@ private struct SourceDetailFloatingTopBar: View {
             } else {
                 backCircleButton(usesLiquidGlass: usesLiquidGlass)
                     .transition(.opacity)
-                compactTitleSlot
+                Spacer(minLength: 0)
                 restTrailingCapsule(usesLiquidGlass: usesLiquidGlass)
             }
         }
         .frame(height: 48)
+        .overlay(alignment: .center) {
+            compactLogoSlot
+        }
     }
 
-    /// Exact 133 pt middle slot at 375 pt width (375 - 34 - 48 - 144 - 16), zero pill border.
-    private var compactTitleSlot: some View {
+    /// True-centered scrolled source logo matching the optical height of the 48 pt floating glass controls.
+    private var compactLogoSlot: some View {
         let progress = isSearching ? 0 : chromeState.compactProgress
-        return HStack(spacing: 6) {
-            SourceIconSlotImage(
-                image: iconImage,
-                hasURL: iconHasURL,
-                loadFailed: iconLoadFailed
-            )
-            .frame(width: 22, height: 22)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            Text(source.name)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(SignaTheme.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+        let scale: CGFloat = reduceMotion ? 1 : (0.88 + 0.12 * progress)
+        return SourceIconSlotImage(
+            image: iconImage,
+            hasURL: iconHasURL,
+            loadFailed: iconLoadFailed
+        )
+        .frame(width: 44, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(
+                    scheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
+                    lineWidth: 0.75
+                )
         }
-        .frame(maxWidth: .infinity, alignment: .center)
+        .shadow(
+            color: Color.black.opacity(scheme == .dark ? 0.30 : 0.12),
+            radius: 8,
+            x: 0,
+            y: 2
+        )
+        .scaleEffect(scale)
         .opacity(progress)
         .offset(y: (1 - progress) * (reduceMotion ? 0 : 4))
         .animation(reduceMotion ? .easeInOut(duration: 0.11) : nil, value: chromeState.compactProgress)
