@@ -26,23 +26,27 @@ struct SignaRootTabView: View {
     var body: some View {
         @Bindable var model = viewModel
         let locale = viewModel.languagePreference.localeIdentifier.map(Locale.init(identifier:)) ?? systemLocale
-        adaptiveTabs
-            .environment(viewModel)
-            .environment(\.locale, locale)
-            .environment(\.layoutDirection, direction)
-            .tint(SignaTheme.ink)
-            .fullScreenCover(
-                isPresented: Binding(
-                    get: { !model.hasCompletedOnboarding },
-                    set: { if !$0 { model.completeOnboarding() } }
-                )
-            ) {
-                OnboardingFlowView()
-                    .environment(viewModel)
-                    .environment(\.locale, locale)
-                    .environment(\.layoutDirection, direction)
-                    .tint(SignaTheme.ink)
-            }
+        Group {
+            adaptiveTabs
+        }
+        .environment(viewModel)
+        .environment(\.locale, locale)
+        .environment(\.layoutDirection, direction)
+        .tint(SignaTheme.ink)
+        .id(direction)
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { !model.hasCompletedOnboarding },
+                set: { if !$0 { model.completeOnboarding() } }
+            )
+        ) {
+            OnboardingFlowView()
+                .environment(viewModel)
+                .environment(\.locale, locale)
+                .environment(\.layoutDirection, direction)
+                .tint(SignaTheme.ink)
+                .id(direction)
+        }
     }
 
     @ViewBuilder private var adaptiveTabs: some View {
