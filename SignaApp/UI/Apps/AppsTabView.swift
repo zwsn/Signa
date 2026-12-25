@@ -14,6 +14,18 @@ struct AppsTabView: View {
     @State private var importError: ImportAlertMessage?
     @State private var pendingDeleteApp: ImportedAppItem?
     @State private var path = NavigationPath()
+    @FocusState private var searchFocused: Bool
+
+    private var isSearchActive: Bool {
+        searchFocused || !searchQuery.isEmpty
+    }
+
+    private func dismissSearch() {
+        searchFocused = false
+        withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
+            searchQuery = ""
+        }
+    }
 
     private enum ImportAlertMessage {
         case localized(LocalizedStringKey)
@@ -178,7 +190,9 @@ struct AppsTabView: View {
                 .listSectionSpacing(0)
                 .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, 96, for: .scrollContent)
+                .scrollDismissesKeyboard(.interactively)
                 .signaBlankAreaHorizontalSwipe(
+                    enabled: !isSearchActive,
                     hasRowSection: !displayedApps.isEmpty,
                     rowSectionIndex: 1,
                     onSwipeLeft: {
@@ -190,6 +204,9 @@ struct AppsTabView: View {
                         switchFilter(to: target)
                     }
                 )
+            }
+            .signaBackSwipeDismiss(enabled: isSearchActive && path.isEmpty) {
+                dismissSearch()
             }
             .toolbar(.hidden, for: .navigationBar)
             .fileImporter(
@@ -260,6 +277,7 @@ struct AppsTabView: View {
     private func switchFilter(to target: AppLibraryFilter) {
         guard model.libraryFilter != target else { return }
         SignaHaptics.selection()
+        searchFocused = false
         withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
             model.libraryFilter = target
             searchQuery = ""
@@ -300,6 +318,11 @@ struct AppsTabView: View {
                 .foregroundStyle(SignaTheme.primary)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit {
+                    searchFocused = false
+                }
             if !searchQuery.isEmpty {
                 Button { searchQuery = "" } label: {
                     SignaGlyph(name: "close", size: 15)

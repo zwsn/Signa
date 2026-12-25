@@ -16,7 +16,19 @@ struct SourcesTabView: View {
     @State private var path = NavigationPath()
     @State private var isRefreshingAll = false
     @State private var copiedSourceTrigger = 0
+    @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isSearchActive: Bool {
+        searchFocused || !model.sourceSearchQuery.isEmpty
+    }
+
+    private func dismissSearch() {
+        searchFocused = false
+        withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
+            model.sourceSearchQuery = ""
+        }
+    }
 
     private var hasAnySources: Bool {
         !model.sources.isEmpty || !model.pendingSourceAdds.isEmpty
@@ -148,10 +160,14 @@ struct SourcesTabView: View {
                     .listSectionSpacing(0)
                     .scrollContentBackground(.hidden)
                     .contentMargins(.bottom, 96, for: .scrollContent)
+                    .scrollDismissesKeyboard(.interactively)
                     .refreshable {
                         await model.refreshAllSources()
                     }
                 }
+            }
+            .signaBackSwipeDismiss(enabled: isSearchActive && path.isEmpty) {
+                dismissSearch()
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showingAdd) {
@@ -301,6 +317,11 @@ struct SourcesTabView: View {
                 .foregroundStyle(SignaTheme.primary)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit {
+                    searchFocused = false
+                }
             if !model.sourceSearchQuery.isEmpty {
                 Button {
                     model.sourceSearchQuery = ""

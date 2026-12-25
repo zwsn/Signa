@@ -688,6 +688,7 @@ private struct SignaInteractivePopConfigurator: UIViewControllerRepresentable {
 /// to step back one in-app state (e.g. exit search mode) consistently with navigation stack pop.
 private final class BackSwipeDismissController: UIViewController, UIGestureRecognizerDelegate {
     var isEnabled: Bool = true
+    var isRTL: Bool = false
     var onDismiss: (() -> Void)?
 
     private weak var attachedView: UIView?
@@ -757,13 +758,27 @@ private final class BackSwipeDismissController: UIViewController, UIGestureRecog
         return false
     }
 
+    private func isInsideHorizontalScrollView(hit: UIView?, stoppingAt root: UIView) -> Bool {
+        var current = hit
+        while let candidate = current {
+            if let scrollView = candidate as? UIScrollView,
+               scrollView.contentSize.width > scrollView.bounds.width + 1 {
+                return true
+            }
+            if candidate === root {
+                break
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
         case .began:
             didTrigger = false
         case .changed, .ended:
             guard !didTrigger, isEnabled, let targetView = pan.view else { return }
-            let isRTL = targetView.effectiveUserInterfaceLayoutDirection == .rightToLeft
             let dx = isRTL ? -pan.translation(in: targetView).x : pan.translation(in: targetView).x
             let vx = isRTL ? -pan.velocity(in: targetView).x : pan.velocity(in: targetView).x
             if dx >= 56 || (pan.state == .ended && dx >= 28 && vx >= 260) {
@@ -790,11 +805,14 @@ private final class BackSwipeDismissController: UIViewController, UIGestureRecog
         if point.y < targetView.safeAreaInsets.top + 64 {
             return false
         }
-        if isInsideTextInput(hit: targetView.hitTest(point, with: nil), stoppingAt: targetView) {
+        let hit = targetView.hitTest(point, with: nil)
+        if isInsideTextInput(hit: hit, stoppingAt: targetView) {
+            return false
+        }
+        if isInsideHorizontalScrollView(hit: hit, stoppingAt: targetView) {
             return false
         }
         let vel = pan.velocity(in: targetView)
-        let isRTL = targetView.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let forwardVel = isRTL ? -vel.x : vel.x
         return forwardVel > 60 && abs(vel.x) > abs(vel.y) * 1.4
     }
@@ -809,23 +827,45 @@ private final class BackSwipeDismissController: UIViewController, UIGestureRecog
 
 private struct SignaBackSwipeDismissConfigurator: UIViewControllerRepresentable {
     let enabled: Bool
+    let isRTL: Bool
     let onDismiss: () -> Void
 
     func makeUIViewController(context: Context) -> BackSwipeDismissController {
         let controller = BackSwipeDismissController()
         controller.isEnabled = enabled
+        controller.isRTL = isRTL
         controller.onDismiss = onDismiss
         return controller
     }
 
     func updateUIViewController(_ uiViewController: BackSwipeDismissController, context: Context) {
         uiViewController.isEnabled = enabled
+        uiViewController.isRTL = isRTL
         uiViewController.onDismiss = onDismiss
         uiViewController.attachIfNeeded()
     }
 
     static func dismantleUIViewController(_ uiViewController: BackSwipeDismissController, coordinator: ()) {
         uiViewController.detach()
+    }
+}
+
+private struct SignaBackSwipeDismissModifier: ViewModifier {
+    @Environment(\.layoutDirection) private var layoutDirection
+    let enabled: Bool
+    let onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.background(
+            SignaBackSwipeDismissConfigurator(
+                enabled: enabled,
+                isRTL: layoutDirection == .rightToLeft,
+                onDismiss: onDismiss
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        )
     }
 }
 #endif
@@ -847,12 +887,7 @@ extension View {
     /// Steps back one in-app state (e.g. cancels active search) on a leading-to-trailing horizontal back-swipe.
     func signaBackSwipeDismiss(enabled: Bool, onDismiss: @escaping () -> Void) -> some View {
         #if canImport(UIKit)
-        background(
-            SignaBackSwipeDismissConfigurator(enabled: enabled, onDismiss: onDismiss)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        )
+        modifier(SignaBackSwipeDismissModifier(enabled: enabled, onDismiss: onDismiss))
         #else
         self
         #endif
@@ -861,6 +896,7 @@ extension View {
     /// Enables horizontal left/right swipes on blank space or non-row sections of a `List`
     /// while leaving card row swipes (e.g. swipe-to-delete) untouched.
     func signaBlankAreaHorizontalSwipe(
+        enabled: Bool = true,
         hasRowSection: Bool,
         rowSectionIndex: Int = 1,
         onSwipeLeft: @escaping () -> Void,
@@ -869,6 +905,7 @@ extension View {
         #if canImport(UIKit)
         background(
             SignaBlankAreaSwipeConfigurator(
+                enabled: enabled,
                 hasRowSection: hasRowSection,
                 rowSectionIndex: rowSectionIndex,
                 onSwipeLeft: onSwipeLeft,
@@ -920,6 +957,7 @@ enum SignaHaptics {
 }
 
 private final class BlankAreaSwipeController: UIViewController, UIGestureRecognizerDelegate {
+    var isEnabled: Bool = true
     var hasRowSection: Bool = false
     var rowSectionIndex: Int = 1
     var onSwipeLeft: (() -> Void)?
@@ -1021,7 +1059,7 @@ private final class BlankAreaSwipeController: UIViewController, UIGestureRecogni
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let collectionView = attachedCollectionView else { return false }
+        guard isEnabled, let collectionView = attachedCollectionView else { return false }
         let point = gestureRecognizer.location(in: collectionView)
         // Never hijack typing/selection inside search fields.
         if let hit = collectionView.hitTest(point, with: nil), hit is UITextField || hit.superview is UITextField {
@@ -1038,6 +1076,7 @@ private final class BlankAreaSwipeController: UIViewController, UIGestureRecogni
 }
 
 private struct SignaBlankAreaSwipeConfigurator: UIViewControllerRepresentable {
+    let enabled: Bool
     let hasRowSection: Bool
     let rowSectionIndex: Int
     let onSwipeLeft: () -> Void
@@ -1045,6 +1084,7 @@ private struct SignaBlankAreaSwipeConfigurator: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> BlankAreaSwipeController {
         let controller = BlankAreaSwipeController()
+        controller.isEnabled = enabled
         controller.hasRowSection = hasRowSection
         controller.rowSectionIndex = rowSectionIndex
         controller.onSwipeLeft = onSwipeLeft
@@ -1053,6 +1093,7 @@ private struct SignaBlankAreaSwipeConfigurator: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: BlankAreaSwipeController, context: Context) {
+        uiViewController.isEnabled = enabled
         uiViewController.hasRowSection = hasRowSection
         uiViewController.rowSectionIndex = rowSectionIndex
         uiViewController.onSwipeLeft = onSwipeLeft
