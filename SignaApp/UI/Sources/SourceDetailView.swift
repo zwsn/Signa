@@ -442,14 +442,26 @@ struct SourceDetailView: View {
             }
             .scrollDismissesKeyboard(.interactively)
 
-            LinearGradient(
-                colors: [SignaTheme.base, SignaTheme.base.opacity(0.0)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 60)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            Color.clear
+                .frame(height: 60)
+                .background {
+                    SignaPaperBackground()
+                        .ignoresSafeArea(edges: .top)
+                        .mask {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.78),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .ignoresSafeArea(edges: .top)
+                        }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
