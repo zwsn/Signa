@@ -8,6 +8,8 @@ struct AppsTabView: View {
     @Environment(SignaAppViewModel.self) private var model
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isSearching = false
+    @State private var preSearchFilter: AppLibraryFilter?
     @State private var searchQuery = ""
     @State private var showingFileImporter = false
     @State private var showingURLImporter = false
@@ -15,15 +17,33 @@ struct AppsTabView: View {
     @State private var pendingDeleteApp: ImportedAppItem?
     @State private var path = NavigationPath()
     @FocusState private var searchFocused: Bool
+    @Namespace private var searchMorphNamespace
 
-    private var isSearchActive: Bool {
-        searchFocused || !searchQuery.isEmpty
+    private var searchTransitionAnimation: Animation {
+        reduceMotion
+            ? .easeInOut(duration: 0.12)
+            : .timingCurve(0.22, 1, 0.36, 1, duration: 0.32)
+    }
+
+    private func enterSearch() {
+        preSearchFilter = model.libraryFilter
+        searchQuery = ""
+        withAnimation(searchTransitionAnimation) {
+            isSearching = true
+        }
+        searchFocused = true
     }
 
     private func dismissSearch() {
         searchFocused = false
-        withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
+        let restoreFilter = preSearchFilter
+        preSearchFilter = nil
+        withAnimation(searchTransitionAnimation) {
+            isSearching = false
             searchQuery = ""
+            if let restoreFilter {
+                model.libraryFilter = restoreFilter
+            }
         }
     }
 
@@ -62,35 +82,11 @@ struct AppsTabView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ZStack {
+            ZStack(alignment: .top) {
                 SignaPaperBackground()
+                // Keep browse hierarchy mounted behind search so scroll position survives Cancel/back-swipe.
                 List {
                     Section {
-                        SignaRootTabHeader(title: "Apps") {
-                            Menu {
-                                Button {
-                                    showingFileImporter = true
-                                } label: {
-                                    Label("Import from Files", systemImage: "folder")
-                                }
-                                Button {
-                                    showingURLImporter = true
-                                } label: {
-                                    Label("Import from HTTPS URL", systemImage: "link")
-                                }
-                            } label: {
-                                SignaRootGlassCircle {
-                                    SignaGlyph(name: "plus", size: 19)
-                                        .foregroundStyle(SignaTheme.primary)
-                                }
-                            }
-                            .tint(SignaTheme.primary)
-                            .accessibilityLabel("Import IPA")
-                        }
-                        .listRowInsets(EdgeInsets(top: 10, leading: SignaTheme.outerPadding, bottom: 6, trailing: SignaTheme.outerPadding))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-
                         segmentedSwitcher
                             .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
                             .listRowBackground(Color.clear)
@@ -105,83 +101,23 @@ struct AppsTabView: View {
                             .listRowSeparator(.hidden)
                         }
 
-                        if !model.filteredApps.isEmpty {
-                            searchField
-                                .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                        }
-
-                        if displayedApps.isEmpty {
-                            if !searchQuery.isEmpty && !model.filteredApps.isEmpty {
-                                SignaCard(cornerRadius: 20, padding: 20) {
-                                    Text("No matching apps")
-                                        .font(.subheadline)
-                                        .foregroundStyle(SignaTheme.secondary)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                            } else {
-                                AppsEmptyStateView(
-                                    filter: model.libraryFilter,
-                                    isImporting: model.libraryFilter == .library && model.activeIPAImport != nil
-                                ) {
-                                    showingFileImporter = true
-                                }
-                                .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                        if model.filteredApps.isEmpty {
+                            AppsEmptyStateView(
+                                filter: model.libraryFilter,
+                                isImporting: model.libraryFilter == .library && model.activeIPAImport != nil
+                            ) {
+                                showingFileImporter = true
                             }
+                            .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                         }
                     }
 
-                    if !displayedApps.isEmpty {
+                    if !model.filteredApps.isEmpty {
                         Section {
-                            ForEach(displayedApps) { app in
-                                AppRowView(
-                                    app: app,
-                                    onPrimaryAction: {
-                                        if app.isSigned {
-                                            path.append(AppsDestination.install(app))
-                                        } else {
-                                            path.append(AppsDestination.sign(app))
-                                        }
-                                    },
-                                    onDelete: { pendingDeleteApp = app }
-                                )
-                                .padding(.horizontal, SignaTheme.outerPadding)
-                                .padding(.vertical, 5)
-                                .listRowInsets(EdgeInsets())
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button {
-                                        pendingDeleteApp = app
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                    .tint(.red)
-                                }
-                                .confirmationDialog(
-                                    "Delete this app?",
-                                    isPresented: Binding(
-                                        get: { pendingDeleteApp?.id == app.id },
-                                        set: { if !$0 && pendingDeleteApp?.id == app.id { pendingDeleteApp = nil } }
-                                    ),
-                                    titleVisibility: .visible
-                                ) {
-                                    Button("Delete", role: .destructive) {
-                                        model.removeApp(id: app.id)
-                                        pendingDeleteApp = nil
-                                    }
-                                    Button("Cancel", role: .cancel) {
-                                        pendingDeleteApp = nil
-                                    }
-                                } message: {
-                                    Text("This removes the IPA package from Signa.")
-                                }
+                            ForEach(model.filteredApps) { app in
+                                appRow(app)
                             }
                         }
                     }
@@ -189,11 +125,12 @@ struct AppsTabView: View {
                 .listStyle(.plain)
                 .listSectionSpacing(0)
                 .scrollContentBackground(.hidden)
+                .contentMargins(.top, 64, for: .scrollContent)
+                .contentMargins(.top, 64, for: .scrollIndicators)
                 .contentMargins(.bottom, 96, for: .scrollContent)
-                .scrollDismissesKeyboard(.interactively)
                 .signaBlankAreaHorizontalSwipe(
-                    enabled: !isSearchActive,
-                    hasRowSection: !displayedApps.isEmpty,
+                    enabled: !isSearching,
+                    hasRowSection: !model.filteredApps.isEmpty,
                     rowSectionIndex: 1,
                     onSwipeLeft: {
                         let target: AppLibraryFilter = (layoutDirection == .rightToLeft) ? .library : .signed
@@ -204,11 +141,44 @@ struct AppsTabView: View {
                         switchFilter(to: target)
                     }
                 )
+                .opacity(isSearching ? 0 : 1)
+                .allowsHitTesting(!isSearching)
+                .accessibilityHidden(isSearching)
+
+                if isSearching {
+                    searchOverlay
+                        .signaBackSwipeDismiss(enabled: isSearching && path.isEmpty) {
+                            dismissSearch()
+                        }
+                        .transition(.opacity)
+                }
+
+                SignaRootExpandableSearchHeader(
+                    title: "Apps",
+                    prompt: "Search apps",
+                    canSearch: !model.apps.isEmpty,
+                    isSearching: isSearching,
+                    query: $searchQuery,
+                    searchFocused: $searchFocused,
+                    morphID: "apps-search-pill",
+                    namespace: searchMorphNamespace,
+                    onDismissSearch: dismissSearch,
+                    restingTrailingReservedWidth: !model.apps.isEmpty ? 110 : 60,
+                    restingCapsuleContent: {
+                        appsHeaderCapsuleButtons
+                    },
+                    emptyTrailing: {
+                        importCircleMenuButton
+                    }
+                )
             }
-            .signaBackSwipeDismiss(enabled: isSearchActive && path.isEmpty) {
-                dismissSearch()
+            .onChange(of: model.apps.isEmpty) { _, isEmpty in
+                if isEmpty && isSearching {
+                    dismissSearch()
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(isSearching ? .hidden : .visible, for: .tabBar)
             .fileImporter(
                 isPresented: $showingFileImporter,
                 allowedContentTypes: Self.ipaContentTypes,
@@ -264,6 +234,178 @@ struct AppsTabView: View {
         }
     }
 
+    private var appsHeaderCapsuleButtons: some View {
+        HStack(spacing: 0) {
+            Button(action: enterSearch) {
+                SignaGlyph(name: "search", size: 18)
+                    .foregroundStyle(SignaTheme.primary)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search")
+
+            Menu {
+                Button {
+                    showingFileImporter = true
+                } label: {
+                    Label("Import from Files", systemImage: "folder")
+                }
+                Button {
+                    showingURLImporter = true
+                } label: {
+                    Label("Import from HTTPS URL", systemImage: "link")
+                }
+            } label: {
+                SignaGlyph(name: "plus", size: 19)
+                    .foregroundStyle(SignaTheme.primary)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
+            }
+            .tint(SignaTheme.primary)
+            .accessibilityLabel("Import IPA")
+        }
+    }
+
+    private var importCircleMenuButton: some View {
+        Menu {
+            Button {
+                showingFileImporter = true
+            } label: {
+                Label("Import from Files", systemImage: "folder")
+            }
+            Button {
+                showingURLImporter = true
+            } label: {
+                Label("Import from HTTPS URL", systemImage: "link")
+            }
+        } label: {
+            SignaRootGlassCircle {
+                SignaGlyph(name: "plus", size: 19)
+                    .foregroundStyle(SignaTheme.primary)
+            }
+        }
+        .tint(SignaTheme.primary)
+        .accessibilityLabel("Import IPA")
+    }
+
+    private func appRow(_ app: ImportedAppItem) -> some View {
+        AppRowView(
+            app: app,
+            onPrimaryAction: {
+                if app.isSigned {
+                    path.append(AppsDestination.install(app))
+                } else {
+                    path.append(AppsDestination.sign(app))
+                }
+            },
+            onDelete: { pendingDeleteApp = app }
+        )
+        .padding(.horizontal, SignaTheme.outerPadding)
+        .padding(.vertical, 5)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button {
+                pendingDeleteApp = app
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .tint(.red)
+        }
+        .confirmationDialog(
+            "Delete this app?",
+            isPresented: Binding(
+                get: { pendingDeleteApp?.id == app.id },
+                set: { if !$0 && pendingDeleteApp?.id == app.id { pendingDeleteApp = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                model.removeApp(id: app.id)
+                pendingDeleteApp = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteApp = nil
+            }
+        } message: {
+            Text("This removes the IPA package from Signa.")
+        }
+    }
+
+    private func searchAppRow(_ app: ImportedAppItem) -> some View {
+        AppRowView(
+            app: app,
+            onPrimaryAction: {
+                if app.isSigned {
+                    path.append(AppsDestination.install(app))
+                } else {
+                    path.append(AppsDestination.sign(app))
+                }
+            },
+            onDelete: { pendingDeleteApp = app }
+        )
+        .confirmationDialog(
+            "Delete this app?",
+            isPresented: Binding(
+                get: { pendingDeleteApp?.id == app.id },
+                set: { if !$0 && pendingDeleteApp?.id == app.id { pendingDeleteApp = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                model.removeApp(id: app.id)
+                pendingDeleteApp = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteApp = nil
+            }
+        } message: {
+            Text("This removes the IPA package from Signa.")
+        }
+    }
+
+    private var searchOverlay: some View {
+        let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ZStack(alignment: .top) {
+            SignaPaperBackground()
+
+            ScrollView {
+                VStack(spacing: 13) {
+                    segmentedSwitcher
+
+                    if displayedApps.isEmpty {
+                        if hasQuery {
+                            SignaSearchEmptyStateView(
+                                title: "No matching apps",
+                                subtitle: "Try another app name or Bundle ID."
+                            )
+                            .padding(.top, 20)
+                        } else {
+                            AppsEmptyStateView(
+                                filter: model.libraryFilter,
+                                isImporting: model.libraryFilter == .library && model.activeIPAImport != nil
+                            ) {
+                                showingFileImporter = true
+                            }
+                        }
+                    } else {
+                        LazyVStack(spacing: 10) {
+                            ForEach(displayedApps) { app in
+                                searchAppRow(app)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, SignaTheme.outerPadding)
+                .padding(.top, 72)
+                .padding(.bottom, 32)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
     private var segmentedSwitcher: some View {
         HStack(spacing: 6) {
             filterSegment(filter: .library, title: "Library", count: libraryCount)
@@ -277,10 +419,16 @@ struct AppsTabView: View {
     private func switchFilter(to target: AppLibraryFilter) {
         guard model.libraryFilter != target else { return }
         SignaHaptics.selection()
-        searchFocused = false
-        withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
-            model.libraryFilter = target
-            searchQuery = ""
+        if isSearching {
+            withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
+                model.libraryFilter = target
+            }
+        } else {
+            searchFocused = false
+            withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
+                model.libraryFilter = target
+                searchQuery = ""
+            }
         }
     }
 
@@ -307,34 +455,6 @@ struct AppsTabView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            SignaGlyph(name: "search", size: 17)
-                .foregroundStyle(SignaTheme.quiet)
-            TextField("Search apps", text: $searchQuery)
-                .font(.subheadline)
-                .foregroundStyle(SignaTheme.primary)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .focused($searchFocused)
-                .onSubmit {
-                    searchFocused = false
-                }
-            if !searchQuery.isEmpty {
-                Button { searchQuery = "" } label: {
-                    SignaGlyph(name: "close", size: 15)
-                        .foregroundStyle(SignaTheme.quiet)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 42)
-        .background(SignaTheme.group, in: Capsule())
-        .overlay(Capsule().strokeBorder(SignaTheme.secondary.opacity(0.14), lineWidth: 0.75))
     }
 
     private func handleFileImport(_ result: Result<[URL], Error>) {

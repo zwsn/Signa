@@ -16,16 +16,29 @@ struct SourcesTabView: View {
     @State private var path = NavigationPath()
     @State private var isRefreshingAll = false
     @State private var copiedSourceTrigger = 0
+    @State private var isSearching = false
     @FocusState private var searchFocused: Bool
+    @Namespace private var searchMorphNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var isSearchActive: Bool {
-        searchFocused || !model.sourceSearchQuery.isEmpty
+    private var searchTransitionAnimation: Animation {
+        reduceMotion
+            ? .easeInOut(duration: 0.12)
+            : .timingCurve(0.22, 1, 0.36, 1, duration: 0.32)
+    }
+
+    private func enterSearch() {
+        model.sourceSearchQuery = ""
+        withAnimation(searchTransitionAnimation) {
+            isSearching = true
+        }
+        searchFocused = true
     }
 
     private func dismissSearch() {
         searchFocused = false
-        withAnimation(SignaTheme.Motion.selection(reduceMotion: reduceMotion)) {
+        withAnimation(searchTransitionAnimation) {
+            isSearching = false
             model.sourceSearchQuery = ""
         }
     }
@@ -61,30 +74,16 @@ struct SourcesTabView: View {
         @Bindable var model = model
         let updates = model.availableUpdates
         NavigationStack(path: $path) {
-            ZStack {
+            ZStack(alignment: .top) {
                 SignaPaperBackground()
-                if !hasAnySources {
-                    VStack(spacing: 0) {
-                        sourcesRootHeader
-                            .padding(.horizontal, SignaTheme.outerPadding)
-                            .padding(.top, 10)
-                            .padding(.bottom, 6)
+                // Keep browse hierarchy mounted behind search so vertical & Updates horizontal offsets stay intact.
+                Group {
+                    if !hasAnySources {
                         emptyState
-                    }
-                } else {
-                    List {
-                        Section {
-                            sourcesRootHeader
-                                .listRowInsets(EdgeInsets(top: 10, leading: SignaTheme.outerPadding, bottom: 6, trailing: SignaTheme.outerPadding))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-
-                            searchBar
-                                .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 10, trailing: SignaTheme.outerPadding))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-
-                            if query.isEmpty {
+                            .padding(.top, 64)
+                    } else {
+                        List {
+                            Section {
                                 if !updates.isEmpty {
                                     updatesRail(updates)
                                         .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 10, trailing: SignaTheme.outerPadding))
@@ -96,9 +95,7 @@ struct SourcesTabView: View {
                                     .listRowBackground(Color.clear)
                                     .listRowSeparator(.hidden)
                             }
-                        }
 
-                        if query.isEmpty {
                             Section {
                                 ForEach(model.pendingSourceAdds) { pending in
                                     pendingSourceCard(pending)
@@ -118,58 +115,59 @@ struct SourcesTabView: View {
                                 }
 
                                 ForEach(model.sources) { source in
-                                    subscribedSourceCard(source)
-                                        .padding(.horizontal, SignaTheme.outerPadding)
-                                        .padding(.vertical, 5)
-                                        .listRowInsets(EdgeInsets())
-                                        .listRowBackground(Color.clear)
-                                        .listRowSeparator(.hidden)
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            Button {
-                                                pendingDeleteSource = source
-                                            } label: {
-                                                Label("Remove", systemImage: "trash")
-                                            }
-                                            .tint(.red)
-                                        }
-                                        .confirmationDialog(
-                                            "Remove this source?",
-                                            isPresented: Binding(
-                                                get: { pendingDeleteSource?.id == source.id },
-                                                set: { if !$0 && pendingDeleteSource?.id == source.id { pendingDeleteSource = nil } }
-                                            ),
-                                            titleVisibility: .visible
-                                        ) {
-                                            Button("Remove Source", role: .destructive) {
-                                                model.removeSource(id: source.id)
-                                                pendingDeleteSource = nil
-                                            }
-                                            Button("Cancel", role: .cancel) {
-                                                pendingDeleteSource = nil
-                                            }
-                                        } message: {
-                                            Text("Apps you already downloaded stay safely in your Library.")
-                                        }
+                                    subscribedSourceRow(source)
                                 }
                             }
-                        } else {
-                            searchResultsRows
+                        }
+                        .listStyle(.plain)
+                        .listSectionSpacing(0)
+                        .scrollContentBackground(.hidden)
+                        .contentMargins(.top, 64, for: .scrollContent)
+                        .contentMargins(.top, 64, for: .scrollIndicators)
+                        .contentMargins(.bottom, 96, for: .scrollContent)
+                        .refreshable {
+                            await model.refreshAllSources()
                         }
                     }
-                    .listStyle(.plain)
-                    .listSectionSpacing(0)
-                    .scrollContentBackground(.hidden)
-                    .contentMargins(.bottom, 96, for: .scrollContent)
-                    .scrollDismissesKeyboard(.interactively)
-                    .refreshable {
-                        await model.refreshAllSources()
+                }
+                .opacity(isSearching ? 0 : 1)
+                .allowsHitTesting(!isSearching)
+                .accessibilityHidden(isSearching)
+
+                if isSearching {
+                    searchOverlay
+                        .signaBackSwipeDismiss(enabled: isSearching && path.isEmpty) {
+                            dismissSearch()
+                        }
+                        .transition(.opacity)
+                }
+
+                SignaRootExpandableSearchHeader(
+                    title: "Sources",
+                    prompt: "Search sources and apps",
+                    canSearch: !model.sources.isEmpty,
+                    isSearching: isSearching,
+                    query: $model.sourceSearchQuery,
+                    searchFocused: $searchFocused,
+                    morphID: "sources-search-pill",
+                    namespace: searchMorphNamespace,
+                    onDismissSearch: dismissSearch,
+                    restingTrailingReservedWidth: !model.sources.isEmpty ? 156 : 60,
+                    restingCapsuleContent: {
+                        sourcesHeaderCapsuleButtons
+                    },
+                    emptyTrailing: {
+                        addSourceCircleButton
                     }
+                )
+            }
+            .onChange(of: model.sources.isEmpty) { _, isEmpty in
+                if isEmpty && isSearching {
+                    dismissSearch()
                 }
             }
-            .signaBackSwipeDismiss(enabled: isSearchActive && path.isEmpty) {
-                dismissSearch()
-            }
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(isSearching ? .hidden : .visible, for: .tabBar)
             .sheet(isPresented: $showingAdd) {
                 AddSourceSheet { existingID in
                     path.append(existingID)
@@ -222,57 +220,269 @@ struct SourcesTabView: View {
         }
     }
 
-    private var sourcesRootHeader: some View {
-        SignaRootTabHeader(title: "Sources") {
-            if !model.sources.isEmpty {
-                SignaRootGlassCapsule {
-                    HStack(spacing: 0) {
-                        Button {
-                            guard !isRefreshingSources else { return }
-                            isRefreshingAll = true
-                            Task {
-                                await model.refreshAllSources()
-                                isRefreshingAll = false
-                            }
-                        } label: {
-                            SignaGlyph(name: "refresh", size: 21)
-                                .foregroundStyle(SignaTheme.primary)
-                                .rotationEffect(.degrees(isRefreshingSources && !reduceMotion ? 360 : 0))
-                                .animation(
-                                    isRefreshingSources && !reduceMotion
-                                        ? .linear(duration: 0.9).repeatForever(autoreverses: false)
-                                        : .default,
-                                    value: isRefreshingSources
-                                )
-                                .frame(width: 46, height: 46)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Refresh All")
+    private var sourcesHeaderCapsuleButtons: some View {
+        HStack(spacing: 0) {
+            Button(action: enterSearch) {
+                SignaGlyph(name: "search", size: 18)
+                    .foregroundStyle(SignaTheme.primary)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search")
 
-                        Button {
-                            showingAdd = true
-                        } label: {
-                            SignaGlyph(name: "plus", size: 19)
-                                .foregroundStyle(SignaTheme.primary)
-                                .frame(width: 46, height: 46)
-                                .contentShape(Rectangle())
+            Button {
+                guard !isRefreshingSources else { return }
+                isRefreshingAll = true
+                Task {
+                    await model.refreshAllSources()
+                    isRefreshingAll = false
+                }
+            } label: {
+                SignaGlyph(name: "refresh", size: 21)
+                    .foregroundStyle(SignaTheme.primary)
+                    .rotationEffect(.degrees(isRefreshingSources && !reduceMotion ? 360 : 0))
+                    .animation(
+                        isRefreshingSources && !reduceMotion
+                            ? .linear(duration: 0.9).repeatForever(autoreverses: false)
+                            : .default,
+                        value: isRefreshingSources
+                    )
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Refresh All")
+
+            Button {
+                showingAdd = true
+            } label: {
+                SignaGlyph(name: "plus", size: 19)
+                    .foregroundStyle(SignaTheme.primary)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add Source")
+        }
+    }
+
+    private var addSourceCircleButton: some View {
+        Button {
+            showingAdd = true
+        } label: {
+            SignaRootGlassCircle {
+                SignaGlyph(name: "plus", size: 19)
+                    .foregroundStyle(SignaTheme.primary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add Source")
+    }
+
+    private func subscribedSourceRow(_ source: SubscribedSource) -> some View {
+        subscribedSourceCard(source)
+            .padding(.horizontal, SignaTheme.outerPadding)
+            .padding(.vertical, 5)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button {
+                    pendingDeleteSource = source
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+                .tint(.red)
+            }
+            .confirmationDialog(
+                "Remove this source?",
+                isPresented: Binding(
+                    get: { pendingDeleteSource?.id == source.id },
+                    set: { if !$0 && pendingDeleteSource?.id == source.id { pendingDeleteSource = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Remove Source", role: .destructive) {
+                    model.removeSource(id: source.id)
+                    pendingDeleteSource = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingDeleteSource = nil
+                }
+            } message: {
+                Text("Apps you already downloaded stay safely in your Library.")
+            }
+    }
+
+    private func searchSourceRow(_ source: SubscribedSource) -> some View {
+        subscribedSourceCard(source)
+            .confirmationDialog(
+                "Remove this source?",
+                isPresented: Binding(
+                    get: { pendingDeleteSource?.id == source.id },
+                    set: { if !$0 && pendingDeleteSource?.id == source.id { pendingDeleteSource = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Remove Source", role: .destructive) {
+                    model.removeSource(id: source.id)
+                    pendingDeleteSource = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingDeleteSource = nil
+                }
+            } message: {
+                Text("Apps you already downloaded stay safely in your Library.")
+            }
+    }
+
+    private var searchOverlay: some View {
+        let needle = query.lowercased()
+        let matchedSources = filteredSources
+        let matchedApps = model.searchableSourceApps
+        let conflicts = model.sourceConflicts
+
+        return ZStack(alignment: .top) {
+            SignaPaperBackground()
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if query.isEmpty {
+                        sourcesHeaderRow
+                            .padding(.bottom, 2)
+                        ForEach(model.sources) { source in
+                            searchSourceRow(source)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add Source")
+                    } else if matchedSources.isEmpty && matchedApps.isEmpty {
+                        SignaSearchEmptyStateView(
+                            title: "No matches",
+                            subtitle: "Try a different app name, Bundle ID, or source hostname."
+                        )
+                        .padding(.top, 20)
+                    } else {
+                        if !matchedSources.isEmpty {
+                            HStack(spacing: 8) {
+                                Text("Your sources")
+                                    .font(.headline)
+                                    .foregroundStyle(SignaTheme.secondary)
+                                Text(verbatim: "\(matchedSources.count)")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(SignaTheme.ink)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(SignaTheme.tint, in: Capsule())
+                            }
+                            .padding(.bottom, 2)
+
+                            ForEach(matchedSources) { source in
+                                searchSourceRow(source)
+                            }
+                        }
+
+                        if !matchedApps.isEmpty {
+                            HStack(spacing: 8) {
+                                Text("Apps")
+                                    .font(.headline)
+                                    .foregroundStyle(SignaTheme.secondary)
+                                Text(verbatim: "\(matchedApps.count)")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(SignaTheme.ink)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(SignaTheme.tint, in: Capsule())
+                            }
+                            .padding(.top, matchedSources.isEmpty ? 0 : 8)
+                            .padding(.bottom, 2)
+
+                            ForEach(matchedApps) { entry in
+                                let match = model.libraryMatch(for: entry)
+                                let hasConflict = (conflicts[entry.bundleIdentifier]?.count ?? 0) > 1
+                                let bundleIDOnlyHit = !needle.isEmpty
+                                    && !entry.name.lowercased().contains(needle)
+                                    && entry.bundleIdentifier.lowercased().contains(needle)
+                                searchAppResultCard(
+                                    entry: entry,
+                                    match: match,
+                                    hasConflict: hasConflict,
+                                    candidates: conflicts[entry.bundleIdentifier],
+                                    bundleIDOnlyHit: bundleIDOnlyHit
+                                )
+                            }
+                        }
                     }
                 }
-            } else {
+                .padding(.horizontal, SignaTheme.outerPadding)
+                .padding(.top, 74)
+                .padding(.bottom, 32)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private func searchAppResultCard(
+        entry: SourceAppEntry,
+        match: SourceLibraryMatch,
+        hasConflict: Bool,
+        candidates: [SourceAppCandidate]?,
+        bundleIDOnlyHit: Bool
+    ) -> some View {
+        SignaCard(cornerRadius: 20, padding: 12) {
+            HStack(spacing: 12) {
                 Button {
-                    showingAdd = true
+                    path.append(SourceAppNavigationTarget(entry: entry))
                 } label: {
-                    SignaRootGlassCircle {
-                        SignaGlyph(name: "plus", size: 19)
-                            .foregroundStyle(SignaTheme.primary)
+                    HStack(spacing: 12) {
+                        SignaRemoteImage(url: entry.iconURL, fallbackAsset: "v2-app")
+                            .frame(width: 48, height: 48)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.name)
+                                .font(.headline)
+                                .foregroundStyle(SignaTheme.primary)
+                                .lineLimit(1)
+                            if bundleIDOnlyHit {
+                                LTRIsolated(entry.bundleIdentifier, monospaced: true, singleLine: true, truncation: .middle)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(SignaTheme.ink)
+                            }
+                            HStack(spacing: 4) {
+                                LTRIsolated("v\(entry.version)", monospaced: false, singleLine: true)
+                                Text(verbatim: "·")
+                                LTRIsolated(entry.sourceHostname, monospaced: false, singleLine: true, truncation: .middle)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(SignaTheme.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Add Source")
+
+                if hasConflict, let candidates {
+                    Button("Compare") {
+                        compareGroup = CompareSelection(
+                            bundleIdentifier: entry.bundleIdentifier,
+                            candidates: candidates
+                        )
+                    }
+                    .buttonStyle(SignaTintedPillButtonStyle(
+                        foreground: SignaTheme.caution,
+                        background: SignaTheme.cautionBg
+                    ))
+                } else {
+                    SignaDownloadRingButton(
+                        match: match,
+                        download: model.activeDownload(for: entry),
+                        onGet: { model.startSourceDownload(entry: entry) },
+                        onCancel: { model.cancelSourceDownload(key: $0) },
+                        onOpenInApps: {
+                            model.libraryFilter = .library
+                            model.selectedTab = .apps
+                        }
+                    )
+                }
             }
         }
     }
@@ -305,39 +515,6 @@ struct SourcesTabView: View {
             Spacer(minLength: 40)
         }
         .padding(.horizontal, SignaTheme.outerPadding)
-    }
-
-    private var searchBar: some View {
-        @Bindable var model = model
-        return HStack(spacing: 10) {
-            SignaGlyph(name: "search", size: 17)
-                .foregroundStyle(SignaTheme.quiet)
-            TextField("Search sources and apps", text: $model.sourceSearchQuery)
-                .font(.subheadline)
-                .foregroundStyle(SignaTheme.primary)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .focused($searchFocused)
-                .onSubmit {
-                    searchFocused = false
-                }
-            if !model.sourceSearchQuery.isEmpty {
-                Button {
-                    model.sourceSearchQuery = ""
-                } label: {
-                    SignaGlyph(name: "close", size: 15)
-                        .foregroundStyle(SignaTheme.quiet)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 44)
-        .background(SignaTheme.group, in: Capsule())
-        .overlay(Capsule().strokeBorder(SignaTheme.secondary.opacity(0.14), lineWidth: 0.75))
     }
 
     private func updatesRail(_ updates: [(entry: SourceAppEntry, existing: ImportedAppItem)]) -> some View {
@@ -578,147 +755,6 @@ struct SourcesTabView: View {
             } label: {
                 Label("Remove Source", systemImage: "trash")
             }
-        }
-    }
-
-    @ViewBuilder
-    private var searchResultsRows: some View {
-        let matchedSources = filteredSources
-        let matchedApps = model.searchableSourceApps
-        let conflicts = model.sourceConflicts
-
-        if !matchedSources.isEmpty {
-            Section {
-                Text("Your sources")
-                    .font(.headline)
-                    .foregroundStyle(SignaTheme.secondary)
-                    .listRowInsets(EdgeInsets(top: 10, leading: SignaTheme.outerPadding, bottom: 4, trailing: SignaTheme.outerPadding))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                ForEach(matchedSources) { source in
-                    subscribedSourceCard(source)
-                        .padding(.horizontal, SignaTheme.outerPadding)
-                        .padding(.vertical, 5)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button {
-                                pendingDeleteSource = source
-                            } label: {
-                                Label("Remove", systemImage: "trash")
-                            }
-                            .tint(.red)
-                        }
-                        .confirmationDialog(
-                            "Remove this source?",
-                            isPresented: Binding(
-                                get: { pendingDeleteSource?.id == source.id },
-                                set: { if !$0 && pendingDeleteSource?.id == source.id { pendingDeleteSource = nil } }
-                            ),
-                            titleVisibility: .visible
-                        ) {
-                            Button("Remove Source", role: .destructive) {
-                                model.removeSource(id: source.id)
-                                pendingDeleteSource = nil
-                            }
-                            Button("Cancel", role: .cancel) {
-                                pendingDeleteSource = nil
-                            }
-                        } message: {
-                            Text("Apps you already downloaded stay safely in your Library.")
-                        }
-                }
-            }
-        }
-
-        if !matchedApps.isEmpty {
-            Section {
-                Text("Apps")
-                    .font(.headline)
-                    .foregroundStyle(SignaTheme.secondary)
-                    .listRowInsets(EdgeInsets(top: 12, leading: SignaTheme.outerPadding, bottom: 4, trailing: SignaTheme.outerPadding))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                ForEach(matchedApps) { entry in
-                    let match = model.libraryMatch(for: entry)
-                    let hasConflict = (conflicts[entry.bundleIdentifier]?.count ?? 0) > 1
-                    SignaCard(cornerRadius: 20, padding: 12) {
-                        HStack(spacing: 12) {
-                            Button {
-                                path.append(SourceAppNavigationTarget(entry: entry))
-                            } label: {
-                                HStack(spacing: 12) {
-                                    SignaRemoteImage(url: entry.iconURL, fallbackAsset: "v2-app")
-                                        .frame(width: 48, height: 48)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.name)
-                                            .font(.headline)
-                                            .foregroundStyle(SignaTheme.primary)
-                                            .lineLimit(1)
-                                        HStack(spacing: 4) {
-                                            LTRIsolated("v\(entry.version)", monospaced: false, singleLine: true)
-                                            Text(verbatim: "·")
-                                            LTRIsolated(entry.sourceHostname, monospaced: false, singleLine: true, truncation: .middle)
-                                        }
-                                        .font(.caption)
-                                        .foregroundStyle(SignaTheme.secondary)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if hasConflict, let candidates = conflicts[entry.bundleIdentifier] {
-                                Button("Compare") {
-                                    compareGroup = CompareSelection(
-                                        bundleIdentifier: entry.bundleIdentifier,
-                                        candidates: candidates
-                                    )
-                                }
-                                .buttonStyle(SignaTintedPillButtonStyle(
-                                    foreground: SignaTheme.caution,
-                                    background: SignaTheme.cautionBg
-                                ))
-                            } else {
-                                SignaDownloadRingButton(
-                                    match: match,
-                                    download: model.activeDownload(for: entry),
-                                    onGet: { model.startSourceDownload(entry: entry) },
-                                    onCancel: { model.cancelSourceDownload(key: $0) },
-                                    onOpenInApps: {
-                                        model.libraryFilter = .library
-                                        model.selectedTab = .apps
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 5, leading: SignaTheme.outerPadding, bottom: 5, trailing: SignaTheme.outerPadding))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-            }
-        }
-
-        if matchedSources.isEmpty && matchedApps.isEmpty {
-            SignaCard(cornerRadius: 20, padding: 20) {
-                VStack(spacing: 6) {
-                    Text("No matches")
-                        .font(.headline)
-                        .foregroundStyle(SignaTheme.primary)
-                    Text("Try a different app name, Bundle ID, or source hostname.")
-                        .font(.footnote)
-                        .foregroundStyle(SignaTheme.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
         }
     }
 }
