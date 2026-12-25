@@ -117,6 +117,8 @@ public final class SignaAppViewModel {
         }
     }
     private var activeImportTask: Task<Void, Never>?
+    private var activeImportRunToken: UUID?
+    private var activeImportCleanupDirectory: URL?
     public var isImportingIPA: Bool {
         activeIPAImport != nil
     }
@@ -1394,17 +1396,38 @@ public final class SignaAppViewModel {
         #endif
     }
 
-    public func startBackgroundIPAImport(from url: URL) {
+    public func startBackgroundIPAImport(
+        from url: URL,
+        moveStagedFile: Bool = false,
+        cleanupDirectory: URL? = nil
+    ) {
         activeImportTask?.cancel()
+        if let previousDir = activeImportCleanupDirectory, previousDir != cleanupDirectory {
+            try? FileManager.default.removeItem(at: previousDir)
+        }
+        activeImportCleanupDirectory = cleanupDirectory
+        let runToken = UUID()
+        activeImportRunToken = runToken
+
         selectedTab = .apps
         libraryFilter = .library
         lastBannerError = nil
         lastIPAImportFailure = nil
         SignaHaptics.downloadStarted()
         activeImportTask = Task { @MainActor [weak self] in
+            defer {
+                if let cleanupDirectory {
+                    try? FileManager.default.removeItem(at: cleanupDirectory)
+                }
+                if let self, self.activeImportRunToken == runToken {
+                    self.activeImportCleanupDirectory = nil
+                    self.activeImportTask = nil
+                    self.activeImportRunToken = nil
+                }
+            }
             guard let self else { return }
             do {
-                _ = try await self.importIPA(from: url)
+                _ = try await self.importIPA(from: url, moveStagedFile: moveStagedFile)
                 self.libraryFilter = .library
                 SignaHaptics.downloadCompleted()
             } catch is CancellationError {
@@ -1428,6 +1451,11 @@ public final class SignaAppViewModel {
     public func cancelActiveIPAImport() {
         activeImportTask?.cancel()
         activeImportTask = nil
+        activeImportRunToken = nil
+        if let cleanupDir = activeImportCleanupDirectory {
+            try? FileManager.default.removeItem(at: cleanupDir)
+            activeImportCleanupDirectory = nil
+        }
         activeIPAImport = nil
         SignaHaptics.downloadCancelled()
     }
@@ -1578,36 +1606,50 @@ public final class SignaAppViewModel {
             }
         }
         let fm = FileManager.default
-        let expected = (try? fm.attributesOfItem(atPath: sourceURL.path)[.size] as? NSNumber)?.int64Value ?? -1
-
         guard fm.createFile(atPath: destinationURL.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let reader = try FileHandle(forReadingFrom: sourceURL)
-        defer { try? reader.close() }
-        let writer = try FileHandle(forWritingTo: destinationURL)
-        defer { try? writer.close() }
+        var coordinationError: NSError?
+        var copyError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { coordinatedURL in
+            do {
+                let expected = (try? fm.attributesOfItem(atPath: coordinatedURL.path)[.size] as? NSNumber)?.int64Value ?? -1
+                let reader = try FileHandle(forReadingFrom: coordinatedURL)
+                defer { try? reader.close() }
+                let writer = try FileHandle(forWritingTo: destinationURL)
+                defer { try? writer.close() }
 
-        let chunkSize = 256 * 1024
-        var totalCopied: Int64 = 0
-        var lastEmitTime = ContinuousClock.now
-        let minInterval: Duration = .milliseconds(70)
+                let chunkSize = 256 * 1024
+                var totalCopied: Int64 = 0
+                var lastEmitTime = ContinuousClock.now
+                let minInterval: Duration = .milliseconds(70)
 
-        while true {
-            try Task.checkCancellation()
-            guard let chunk = try reader.read(upToCount: chunkSize), !chunk.isEmpty else {
-                break
-            }
-            try writer.write(contentsOf: chunk)
-            totalCopied += Int64(chunk.count)
-            let now = ContinuousClock.now
-            if now - lastEmitTime >= minInterval {
-                lastEmitTime = now
-                onProgress(totalCopied, expected)
+                while true {
+                    try Task.checkCancellation()
+                    guard let chunk = try reader.read(upToCount: chunkSize), !chunk.isEmpty else {
+                        break
+                    }
+                    try writer.write(contentsOf: chunk)
+                    totalCopied += Int64(chunk.count)
+                    let now = ContinuousClock.now
+                    if now - lastEmitTime >= minInterval {
+                        lastEmitTime = now
+                        onProgress(totalCopied, expected)
+                    }
+                }
+                try writer.synchronize()
+                onProgress(totalCopied, expected > 0 ? expected : totalCopied)
+            } catch {
+                copyError = error
             }
         }
-        try writer.synchronize()
-        onProgress(totalCopied, expected > 0 ? expected : totalCopied)
+        if let copyError {
+            throw copyError
+        }
+        if let coordinationError {
+            throw coordinationError
+        }
     }
 
     private nonisolated static func downloadHTTPSIPAWithProgress(
@@ -1653,6 +1695,7 @@ public final class SignaAppViewModel {
         storageRefreshGeneration &+= 1
         let generation = storageRefreshGeneration
         let activeJobID = activeSigningJob?.jobID
+        let includeStalePicks = activeSigningJob == nil && activeIPAImport == nil
         let libDir = try? managedLibraryDirectory()
         let legacyLibDir = Self.legacyLibraryDirectory()
         let signedDir = try? managedSignedDirectory()
@@ -1666,7 +1709,10 @@ public final class SignaAppViewModel {
             let signedBytes = (signedDir.map(Self.directorySizeBytes(at:)) ?? 0)
                 + (legacySignedDir.map(Self.directorySizeBytes(at:)) ?? 0)
             let tmpCache = Self.directorySizeBytes(at: cacheDir)
-            let staleWork = Self.orphanedWorkDirectoriesSizeBytes(skippingJobID: activeJobID)
+            let staleWork = Self.orphanedWorkDirectoriesSizeBytes(
+                skippingJobID: activeJobID,
+                includeStalePicks: includeStalePicks
+            )
             let urlCacheBytes = Int64(URLCache.shared.currentDiskUsage)
             let downloadsBytes = downloadsDir.map(Self.directorySizeBytes(at:)) ?? 0
             #if canImport(UIKit)
@@ -1694,10 +1740,15 @@ public final class SignaAppViewModel {
         try? fm.removeItem(at: cacheDir)
         try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
-        if activeSigningJob == nil {
-            let tmp = fm.temporaryDirectory
-            if let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
-                for item in items where item.lastPathComponent.hasPrefix("SignaWork-") {
+        let tmp = fm.temporaryDirectory
+        if let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
+            for item in items {
+                let name = item.lastPathComponent
+                if activeSigningJob == nil && (name.hasPrefix("SignaWork-") || name.hasPrefix("SignaDylibPick-")) {
+                    try? fm.removeItem(at: item)
+                } else if activeIPAImport == nil && name.hasPrefix("SignaIPAPick-") {
+                    try? fm.removeItem(at: item)
+                } else if activeSigningJob == nil && activeIPAImport == nil && name.hasPrefix("SignaCertPick-") {
                     try? fm.removeItem(at: item)
                 }
             }
@@ -1814,7 +1865,10 @@ public final class SignaAppViewModel {
         return trimmed.isEmpty ? "app.ipa" : trimmed
     }
 
-    nonisolated private static func orphanedWorkDirectoriesSizeBytes(skippingJobID: UUID?) -> Int64 {
+    nonisolated private static func orphanedWorkDirectoriesSizeBytes(
+        skippingJobID: UUID?,
+        includeStalePicks: Bool = false
+    ) -> Int64 {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory
         guard let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) else {
@@ -1822,8 +1876,17 @@ public final class SignaAppViewModel {
         }
         let activeName = skippingJobID.map { "SignaWork-\($0.uuidString)" }
         var total: Int64 = 0
-        for item in items where item.lastPathComponent.hasPrefix("SignaWork-") && item.lastPathComponent != activeName {
-            total += directorySizeBytes(at: item)
+        for item in items {
+            let name = item.lastPathComponent
+            let isOrphanedWork = name.hasPrefix("SignaWork-") && name != activeName
+            let isStalePick = includeStalePicks && (
+                name.hasPrefix("SignaIPAPick-")
+                    || name.hasPrefix("SignaDylibPick-")
+                    || name.hasPrefix("SignaCertPick-")
+            )
+            if isOrphanedWork || isStalePick {
+                total += directorySizeBytes(at: item)
+            }
         }
         return total
     }

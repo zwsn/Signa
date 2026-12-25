@@ -17,11 +17,9 @@ struct SignAppView: View {
     @State private var draft: SigningDraft
     @State private var pickedIcon: PhotosPickerItem?
     @State private var processingIcon = false
-    @State private var showingCertPicker = false
-    @State private var showingAddCert = false
-    @State private var showingDylibPicker = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var stagedDylibDirectories: [URL] = []
     @State private var showingProgress = false
-    @State private var showingSigningOptions = false
     @State private var startingGlobalOptions: SigningOptions = SigningOptions()
     @State private var didSnapshotGlobalOptions = false
     @State private var embeddedDylibs: [EmbeddedDylibInfo] = []
@@ -31,6 +29,14 @@ struct SignAppView: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     private enum Field { case name, bundle }
+    private enum ActiveSheet: String, Identifiable {
+        case certPicker
+        case addCert
+        case signingOptions
+        case dylibPicker
+
+        var id: String { rawValue }
+    }
     private static let dylibContentTypes: [UTType] = {
         var types: [UTType] = []
         for candidate in [UTType("com.apple.mach-o-dylib"), UTType(filenameExtension: "dylib")] {
@@ -114,6 +120,7 @@ struct SignAppView: View {
                     mirrorsInRTL: true,
                     accessibilityLabel: "Back"
                 ) {
+                    cleanupStagedDylibsIfIdle()
                     dismiss()
                 }
             }
@@ -161,24 +168,40 @@ struct SignAppView: View {
                 )
             )
         }
-        .sheet(isPresented: $showingCertPicker) {
-            SigningCertificatePickerSheet()
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .certPicker:
+                SigningCertificatePickerSheet()
+            case .addCert:
+                CertificateImportSheet()
+            case .signingOptions:
+                SigningOptionsOverrideSheet(
+                    appliedOptions: $draft.signingOptions,
+                    startingSnapshot: startingGlobalOptions
+                )
+            case .dylibPicker:
+                #if canImport(UIKit)
+                SignaDocumentPicker(
+                    contentTypes: Self.dylibContentTypes,
+                    allowsMultipleSelection: true,
+                    stagingPrefix: "SignaDylibPick",
+                    onPicked: { stagedURLs, stagingDir in
+                        handleStagedDylibSelection(stagedURLs: stagedURLs, stagingDir: stagingDir)
+                    },
+                    onFailure: { error in
+                        if (error as? CocoaError)?.code != .userCancelled {
+                            dylibError = "Please choose .dylib plugin files."
+                        }
+                        activeSheet = nil
+                    },
+                    onCancel: {
+                        activeSheet = nil
+                    }
+                )
+                .ignoresSafeArea()
+                #endif
+            }
         }
-        .sheet(isPresented: $showingAddCert) {
-            CertificateImportSheet()
-        }
-        .sheet(isPresented: $showingSigningOptions) {
-            SigningOptionsOverrideSheet(
-                appliedOptions: $draft.signingOptions,
-                startingSnapshot: startingGlobalOptions
-            )
-        }
-        .fileImporter(
-            isPresented: $showingDylibPicker,
-            allowedContentTypes: Self.dylibContentTypes,
-            allowsMultipleSelection: true,
-            onCompletion: handleDylibSelection
-        )
         .navigationDestination(isPresented: $showingProgress) {
             SigningProgressView(
                 app: app,
@@ -186,9 +209,9 @@ struct SignAppView: View {
                     showingProgress = false
                     model.dismissActiveSigningJob()
                     if model.identities.isEmpty {
-                        showingAddCert = true
+                        activeSheet = .addCert
                     } else {
-                        showingCertPicker = true
+                        activeSheet = .certPicker
                     }
                 },
                 onInstallVerified: { signedItem in
@@ -198,6 +221,7 @@ struct SignAppView: View {
                 onBackToApps: {
                     showingProgress = false
                     model.dismissActiveSigningJob()
+                    cleanupStagedDylibsIfIdle()
                     dismiss()
                 },
                 onEditSigning: {
@@ -240,7 +264,7 @@ struct SignAppView: View {
             if #available(iOS 26, *) {
                 Button {
                     focus = nil
-                    showingSigningOptions = true
+                    activeSheet = .signingOptions
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image("v2-glyph-gear")
@@ -266,7 +290,7 @@ struct SignAppView: View {
                 SignaCircularGlassButton(
                     action: {
                         focus = nil
-                        showingSigningOptions = true
+                        activeSheet = .signingOptions
                     },
                     accessibilityLabel: "Signing Options"
                 ) {
@@ -366,9 +390,9 @@ struct SignAppView: View {
             Button {
                 focus = nil
                 if model.identities.isEmpty {
-                    showingAddCert = true
+                    activeSheet = .addCert
                 } else {
-                    showingCertPicker = true
+                    activeSheet = .certPicker
                 }
             } label: {
                 HStack(spacing: 12) {
@@ -468,7 +492,7 @@ struct SignAppView: View {
                     }
                 } else {
                     Button {
-                        showingAddCert = true
+                        activeSheet = .addCert
                     } label: {
                         Text("Import Matching Profile")
                             .font(.subheadline.weight(.semibold))
@@ -491,7 +515,7 @@ struct SignAppView: View {
                             }
                             Spacer()
                             Button("Add Profile") {
-                                showingAddCert = true
+                                activeSheet = .addCert
                             }
                             .buttonStyle(SignaTintedPillButtonStyle())
                         }
@@ -580,7 +604,7 @@ struct SignAppView: View {
                     Spacer()
                     Button {
                         dylibError = nil
-                        showingDylibPicker = true
+                        activeSheet = .dylibPicker
                     } label: {
                         HStack(spacing: 5) {
                             SignaGlyph(name: "plus", size: 14)
@@ -680,6 +704,7 @@ struct SignAppView: View {
                                         .foregroundStyle(SignaTheme.ink)
                                     Button {
                                         draft.libraries.removeAll { $0 == libURL }
+                                        removeTempDylibFileIfNeeded(libURL)
                                         dylibError = nil
                                     } label: {
                                         SignaGlyph(name: "close", size: 12)
@@ -728,28 +753,55 @@ struct SignAppView: View {
         }
     }
 
-    private func handleDylibSelection(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            dylibError = nil
-            var rejectedNonDylib = false
-            for url in urls where url.isFileURL {
-                guard url.pathExtension.lowercased() == "dylib" else {
-                    rejectedNonDylib = true
-                    continue
-                }
-                if !draft.libraries.contains(url) {
-                    draft.libraries.append(url)
-                }
+    private func handleStagedDylibSelection(stagedURLs: [URL], stagingDir: URL) {
+        let fm = FileManager.default
+        dylibError = nil
+        var rejectedNonDylib = false
+        var keptAny = false
+        var existingNames = Set(draft.libraries.map { $0.lastPathComponent.lowercased() })
+
+        for url in stagedURLs {
+            guard url.pathExtension.lowercased() == "dylib" else {
+                try? fm.removeItem(at: url)
+                rejectedNonDylib = true
+                continue
             }
-            if rejectedNonDylib {
-                dylibError = "Please choose .dylib plugin files."
+            let lowerName = url.lastPathComponent.lowercased()
+            guard !existingNames.contains(lowerName) else {
+                try? fm.removeItem(at: url)
+                continue
             }
-        case .failure(let error):
-            if (error as? CocoaError)?.code != .userCancelled {
-                dylibError = "Please choose .dylib plugin files."
-            }
+            draft.libraries.append(url)
+            existingNames.insert(lowerName)
+            keptAny = true
         }
+
+        if keptAny {
+            stagedDylibDirectories.append(stagingDir)
+        } else {
+            try? fm.removeItem(at: stagingDir)
+        }
+        if rejectedNonDylib {
+            dylibError = "Please choose .dylib plugin files."
+        }
+        activeSheet = nil
+    }
+
+    private func removeTempDylibFileIfNeeded(_ url: URL) {
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let candidatePath = url.standardizedFileURL.path
+        if candidatePath.hasPrefix(tempRoot) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func cleanupStagedDylibsIfIdle() {
+        guard !model.isSigningInProgress else { return }
+        let fm = FileManager.default
+        for dir in stagedDylibDirectories {
+            try? fm.removeItem(at: dir)
+        }
+        stagedDylibDirectories.removeAll()
     }
 }
 

@@ -11,8 +11,8 @@ struct AppsTabView: View {
     @State private var isSearching = false
     @State private var preSearchFilter: AppLibraryFilter?
     @State private var searchQuery = ""
-    @State private var showingFileImporter = false
-    @State private var showingURLImporter = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var pendingImportError: ImportAlertMessage?
     @State private var importError: ImportAlertMessage?
     @State private var pendingDeleteApp: ImportedAppItem?
     @State private var path = NavigationPath()
@@ -45,6 +45,13 @@ struct AppsTabView: View {
                 model.libraryFilter = restoreFilter
             }
         }
+    }
+
+    private enum ActiveSheet: String, Identifiable {
+        case filePicker
+        case urlImporter
+
+        var id: String { rawValue }
     }
 
     private enum ImportAlertMessage {
@@ -106,7 +113,7 @@ struct AppsTabView: View {
                                 filter: model.libraryFilter,
                                 isImporting: model.libraryFilter == .library && model.activeIPAImport != nil
                             ) {
-                                showingFileImporter = true
+                                activeSheet = .filePicker
                             }
                             .listRowInsets(EdgeInsets(top: 8, leading: SignaTheme.outerPadding, bottom: 8, trailing: SignaTheme.outerPadding))
                             .listRowBackground(Color.clear)
@@ -179,25 +186,48 @@ struct AppsTabView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(isSearching ? .hidden : .visible, for: .tabBar)
-            .fileImporter(
-                isPresented: $showingFileImporter,
-                allowedContentTypes: Self.ipaContentTypes,
-                allowsMultipleSelection: false,
-                onCompletion: handleFileImport
-            )
-            .sheet(isPresented: $showingURLImporter) {
-                IPAURLSheet()
-                    .presentationDetents([.medium])
+            .sheet(item: $activeSheet, onDismiss: flushPendingImportError) { sheet in
+                switch sheet {
+                case .filePicker:
+                    #if canImport(UIKit)
+                    SignaDocumentPicker(
+                        contentTypes: Self.ipaContentTypes,
+                        allowsMultipleSelection: false,
+                        stagingPrefix: "SignaIPAPick",
+                        onPicked: { stagedURLs, stagingDir in
+                            handleStagedIPAImport(stagedURLs: stagedURLs, stagingDir: stagingDir)
+                        },
+                        onFailure: { error in
+                            if (error as? CocoaError)?.code != .userCancelled {
+                                pendingImportError = .verbatim(error.localizedDescription)
+                            }
+                            activeSheet = nil
+                        },
+                        onCancel: {
+                            activeSheet = nil
+                        }
+                    )
+                    .ignoresSafeArea()
+                    #endif
+                case .urlImporter:
+                    IPAURLSheet()
+                        .presentationDetents([.medium])
+                }
             }
             .onChange(of: model.lastIPAImportFailure) { _, failure in
                 guard let failure else { return }
-                switch failure {
+                let message: ImportAlertMessage = switch failure {
                 case .invalidIPA:
-                    importError = .localized("This IPA is invalid or unsupported. Choose a different file.")
+                    .localized("This IPA is invalid or unsupported. Choose a different file.")
                 case .downloadFailed:
-                    importError = .localized("Couldn’t download this IPA. Check the HTTPS URL and try again.")
+                    .localized("Couldn’t download this IPA. Check the HTTPS URL and try again.")
                 case .fileImportFailed:
-                    importError = .localized("Couldn’t import this IPA. Check the file and available storage.")
+                    .localized("Couldn’t import this IPA. Check the file and available storage.")
+                }
+                if activeSheet != nil {
+                    pendingImportError = message
+                } else {
+                    importError = message
                 }
                 model.lastIPAImportFailure = nil
             }
@@ -247,12 +277,12 @@ struct AppsTabView: View {
 
             Menu {
                 Button {
-                    showingFileImporter = true
+                    activeSheet = .filePicker
                 } label: {
                     Label("Import from Files", systemImage: "folder")
                 }
                 Button {
-                    showingURLImporter = true
+                    activeSheet = .urlImporter
                 } label: {
                     Label("Import from HTTPS URL", systemImage: "link")
                 }
@@ -270,12 +300,12 @@ struct AppsTabView: View {
     private var importCircleMenuButton: some View {
         Menu {
             Button {
-                showingFileImporter = true
+                activeSheet = .filePicker
             } label: {
                 Label("Import from Files", systemImage: "folder")
             }
             Button {
-                showingURLImporter = true
+                activeSheet = .urlImporter
             } label: {
                 Label("Import from HTTPS URL", systemImage: "link")
             }
@@ -387,7 +417,7 @@ struct AppsTabView: View {
                                 filter: model.libraryFilter,
                                 isImporting: model.libraryFilter == .library && model.activeIPAImport != nil
                             ) {
-                                showingFileImporter = true
+                                activeSheet = .filePicker
                             }
                         }
                     } else {
@@ -457,20 +487,38 @@ struct AppsTabView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func handleFileImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            guard url.pathExtension.lowercased() == "ipa" else {
-                importError = .localized("Choose a file with the .ipa extension.")
-                return
-            }
-            model.startBackgroundIPAImport(from: url)
-        case .failure(let error):
-            if (error as? CocoaError)?.code != .userCancelled {
-                importError = .verbatim(error.localizedDescription)
+    private func handleStagedIPAImport(stagedURLs: [URL], stagingDir: URL) {
+        guard let url = stagedURLs.first else {
+            try? FileManager.default.removeItem(at: stagingDir)
+            activeSheet = nil
+            return
+        }
+        guard url.pathExtension.lowercased() == "ipa" else {
+            try? FileManager.default.removeItem(at: stagingDir)
+            pendingImportError = .localized("Choose a file with the .ipa extension.")
+            activeSheet = nil
+            return
+        }
+        if isSearching {
+            searchFocused = false
+            preSearchFilter = nil
+            withAnimation(searchTransitionAnimation) {
+                isSearching = false
+                searchQuery = ""
             }
         }
+        model.startBackgroundIPAImport(
+            from: url,
+            moveStagedFile: true,
+            cleanupDirectory: stagingDir
+        )
+        activeSheet = nil
+    }
+
+    private func flushPendingImportError() {
+        guard let pending = pendingImportError else { return }
+        pendingImportError = nil
+        importError = pending
     }
 }
 

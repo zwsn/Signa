@@ -1,9 +1,6 @@
 import SignaCore
 import SwiftUI
 import UniformTypeIdentifiers
-#if canImport(UIKit)
-import UIKit
-#endif
 
 /// V2 Add Certificate Sheet (B42): Files (.p12 + .mobileprovision) & ZIP first, plus Connect Order handoff.
 struct CertificateImportSheet: View {
@@ -245,9 +242,10 @@ struct CertificateImportSheet: View {
             }
             .sheet(item: $activePicker) { kind in
                 #if canImport(UIKit)
-                CertificateDocumentPicker(
+                SignaDocumentPicker(
                     contentTypes: kind.contentTypes,
                     allowsMultipleSelection: kind.allowsMultipleSelection,
+                    stagingPrefix: "SignaCertPick",
                     onPicked: { stagedURLs, stagingDir in
                         guard !stagedURLs.isEmpty, stagedURLs.allSatisfy(kind.accepts) else {
                             try? FileManager.default.removeItem(at: stagingDir)
@@ -357,96 +355,3 @@ struct CertificateImportSheet: View {
         }
     }
 }
-
-#if canImport(UIKit)
-private struct CertificateDocumentPicker: UIViewControllerRepresentable {
-    let contentTypes: [UTType]
-    let allowsMultipleSelection: Bool
-    let onPicked: @MainActor ([URL], URL) -> Void
-    let onFailure: @MainActor (Error) -> Void
-    let onCancel: @MainActor () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPicked: onPicked, onFailure: onFailure, onCancel: onCancel)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
-        picker.allowsMultipleSelection = allowsMultipleSelection
-        picker.shouldShowFileExtensions = true
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    @MainActor
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPicked: @MainActor ([URL], URL) -> Void
-        let onFailure: @MainActor (Error) -> Void
-        let onCancel: @MainActor () -> Void
-
-        init(
-            onPicked: @escaping @MainActor ([URL], URL) -> Void,
-            onFailure: @escaping @MainActor (Error) -> Void,
-            onCancel: @escaping @MainActor () -> Void
-        ) {
-            self.onPicked = onPicked
-            self.onFailure = onFailure
-            self.onCancel = onCancel
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard !urls.isEmpty else {
-                onCancel()
-                return
-            }
-            do {
-                let (stagedURLs, stagingDir) = try Self.stagePickedFiles(urls)
-                onPicked(stagedURLs, stagingDir)
-            } catch {
-                onFailure(error)
-            }
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
-        }
-
-        private static func stagePickedFiles(_ urls: [URL]) throws -> (urls: [URL], directory: URL) {
-            let fm = FileManager.default
-            let stagingDir = fm.temporaryDirectory
-                .appendingPathComponent("SignaCertPick-\(UUID().uuidString)", isDirectory: true)
-            try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-
-            var staged: [URL] = []
-            do {
-                for (index, sourceURL) in urls.enumerated() {
-                    let fileName = sourceURL.lastPathComponent.isEmpty ? "file-\(index)" : sourceURL.lastPathComponent
-                    var targetURL = stagingDir.appendingPathComponent(fileName)
-                    if fm.fileExists(atPath: targetURL.path) {
-                        let subDir = stagingDir.appendingPathComponent("\(index)", isDirectory: true)
-                        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
-                        targetURL = subDir.appendingPathComponent(fileName)
-                    }
-                    do {
-                        try fm.copyItem(at: sourceURL, to: targetURL)
-                    } catch {
-                        let didAccess = sourceURL.startAccessingSecurityScopedResource()
-                        defer {
-                            if didAccess { sourceURL.stopAccessingSecurityScopedResource() }
-                        }
-                        let data = try Data(contentsOf: sourceURL)
-                        try data.write(to: targetURL, options: .atomic)
-                    }
-                    staged.append(targetURL)
-                }
-                return (staged, stagingDir)
-            } catch {
-                try? fm.removeItem(at: stagingDir)
-                throw error
-            }
-        }
-    }
-}
-#endif
