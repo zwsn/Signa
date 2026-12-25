@@ -22,6 +22,10 @@ struct SourcesTabView: View {
         !model.sources.isEmpty || !model.pendingSourceAdds.isEmpty
     }
 
+    private var isRefreshingSources: Bool {
+        isRefreshingAll || !model.refreshingSourceIDs.isEmpty
+    }
+
     private var query: String {
         model.sourceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -208,7 +212,7 @@ struct SourcesTabView: View {
                 SignaRootGlassCapsule {
                     HStack(spacing: 0) {
                         Button {
-                            guard !isRefreshingAll else { return }
+                            guard !isRefreshingSources else { return }
                             isRefreshingAll = true
                             Task {
                                 await model.refreshAllSources()
@@ -217,12 +221,12 @@ struct SourcesTabView: View {
                         } label: {
                             SignaGlyph(name: "refresh", size: 21)
                                 .foregroundStyle(SignaTheme.primary)
-                                .rotationEffect(.degrees(isRefreshingAll && !reduceMotion ? 360 : 0))
+                                .rotationEffect(.degrees(isRefreshingSources && !reduceMotion ? 360 : 0))
                                 .animation(
-                                    isRefreshingAll && !reduceMotion
+                                    isRefreshingSources && !reduceMotion
                                         ? .linear(duration: 0.9).repeatForever(autoreverses: false)
                                         : .default,
-                                    value: isRefreshingAll
+                                    value: isRefreshingSources
                                 )
                                 .frame(width: 46, height: 46)
                                 .contentShape(Rectangle())

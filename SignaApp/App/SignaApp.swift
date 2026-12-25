@@ -32,6 +32,9 @@ struct SignaApp: App {
                 .onOpenURL { url in
                     viewModel.handleIncomingURL(url)
                 }
+                .task {
+                    await viewModel.refreshSourcesOnLaunchIfNeeded()
+                }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .inactive || newPhase == .background {

@@ -214,6 +214,7 @@ public final class SignaAppViewModel {
     private let syncClient: CertSyncProviderClient
     private let stateStore: SignaStateStore?
     private var isRestoringState = false
+    private var didTriggerLaunchSourceRefresh = false
     private let loopbackServer = LoopbackHTTPServer()
     private let liveActivityController = SignaLiveActivityController()
     private let deviceUDIDBox: LockedStringBox
@@ -689,7 +690,17 @@ public final class SignaAppViewModel {
         sources.removeAll { $0.id == id }
     }
 
-    public func refreshSource(id: String) async {
+    private static func isOfflineNetworkError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public func refreshSource(id: String, silentOfflineFailure: Bool = false) async {
         guard let url = sources.first(where: { $0.id == id })?.feedURL else { return }
         guard !refreshingSourceIDs.contains(id) else { return }
         refreshingSourceIDs.insert(id)
@@ -706,19 +717,39 @@ public final class SignaAppViewModel {
             if error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
                 return
             }
+            if silentOfflineFailure, Self.isOfflineNetworkError(error) {
+                return
+            }
             // Preserve the last snapshot and expose the compact amber retry state.
             guard let currentIdx = sources.firstIndex(where: { $0.id == id }) else { return }
             sources[currentIdx].lastError = error.localizedDescription
         }
     }
 
-    public func refreshAllSources() async {
+    public func refreshAllSources(silentOfflineFailure: Bool = false) async {
         let ids = sources.map(\.id)
+        guard !ids.isEmpty else { return }
+        let maxConcurrent = 4
         await withTaskGroup(of: Void.self) { group in
-            for id in ids {
-                group.addTask { await self.refreshSource(id: id) }
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrent, ids.count) {
+                let id = ids[nextIndex]
+                nextIndex += 1
+                group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }
+            }
+            while await group.next() != nil, nextIndex < ids.count {
+                let id = ids[nextIndex]
+                nextIndex += 1
+                group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }
             }
         }
+    }
+
+    public func refreshSourcesOnLaunchIfNeeded() async {
+        guard !didTriggerLaunchSourceRefresh else { return }
+        didTriggerLaunchSourceRefresh = true
+        guard !sources.isEmpty else { return }
+        await refreshAllSources(silentOfflineFailure: true)
     }
 
     public func handleIncomingURL(_ url: URL) {
