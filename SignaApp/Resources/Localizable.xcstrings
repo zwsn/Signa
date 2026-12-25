@@ -909,6 +909,28 @@
         }
       }
     },
+    "+%lld more": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%lld more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 项"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "و %lld أخرى"
+          }
+        }
+      }
+    },
     "A connection test doesn’t confirm installation.": {
       "extractionState": "manual",
       "localizations": {
@@ -1043,6 +1065,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "معرّف أحد ملفات التعريف غير صالح. اختر ملفًا آخر."
+          }
+        }
+      }
+    },
+    "A selected plugin (.dylib) is unreadable, encrypted, or not a valid arm64 iOS dynamic library.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A selected plugin (.dylib) is unreadable, encrypted, or not a valid arm64 iOS dynamic library."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选插件（⁦.dylib⁩）无法读取、尚未解密，或不是有效的 ⁦arm64⁩ 动态库。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذرت قراءة الإضافة (⁦.dylib⁩) أو أنها مشفّرة أو ليست مكتبة ⁦arm64⁩ صالحة."
           }
         }
       }
@@ -1694,6 +1738,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "صلاحيات التطبيق"
+          }
+        }
+      }
+    },
+    "App is encrypted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App is encrypted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用未解密"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التطبيق مشفّر"
           }
         }
       }
@@ -5159,6 +5225,28 @@
         }
       }
     },
+    "Edit Signing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Signing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回修改签名"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعديل التوقيع"
+          }
+        }
+      }
+    },
     "Edit app icon": {
       "extractionState": "manual",
       "localizations": {
@@ -5358,6 +5446,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "تفعيل الزجاج السائل (⁦iOS 26+⁩)"
+          }
+        }
+      }
+    },
+    "Encrypted binaries": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypted binaries"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未解密的二进制文件"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الملفات التنفيذية المشفّرة"
           }
         }
       }
@@ -6121,6 +6231,28 @@
       },
       "comment": "VoiceOver: app name, version, source hostname. Disambiguates matching apps from different sources."
     },
+    "Go back to Sign App, remove this plugin, or replace it with a decrypted arm64 iOS .dylib.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go back to Sign App, remove this plugin, or replace it with a decrypted arm64 iOS .dylib."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请返回签名页移除该插件，或更换为已解密的 ⁦arm64⁩ iOS 动态库后重试。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ارجع إلى صفحة التوقيع وأزل هذه الإضافة، أو استبدلها بملف ⁦.dylib⁩ غير مشفّر بمعمارية ⁦arm64⁩."
+          }
+        }
+      }
+    },
     "HTTP links are blocked for security. Enter an HTTPS source URL.": {
       "extractionState": "manual",
       "localizations": {
@@ -6397,6 +6529,28 @@
         }
       }
     },
+    "IPA file not found": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IPA file not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到 IPA 文件"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذر العثور على ملف IPA"
+          }
+        }
+      }
+    },
     "If your email matches a delivered order, a code will arrive shortly. Never share it.": {
       "extractionState": "manual",
       "localizations": {
@@ -6581,6 +6735,28 @@
         }
       }
     },
+    "Import a 64-bit arm64 iOS IPA built for physical devices.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import a 64-bit arm64 iOS IPA built for physical devices."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请导入支持真机的 64 位 ⁦arm64⁩ iOS 安装包。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استورد ملف ⁦IPA⁩ بمعمارية ⁦arm64⁩ مخصصًا لأجهزة ⁦iOS⁩ الحقيقية."
+          }
+        }
+      }
+    },
     "Import a certificate and profile from the same team that match each other.": {
       "extractionState": "manual",
       "localizations": {
@@ -6600,6 +6776,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "استورد شهادة وملف تعريف متطابقين من الفريق نفسه."
+          }
+        }
+      }
+    },
+    "Import a decrypted IPA (for example, an open-source release or decrypted dump) and try signing again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import a decrypted IPA (for example, an open-source release or decrypted dump) and try signing again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请导入已解密（脱壳）的 IPA 安装包，或使用开源项目发布的未加密 IPA 后再重试签名。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استورد ملف ⁦IPA⁩ مفكوك التشفير (مثل إصدار مفتوح المصدر أو نسخة غير مشفّرة) ثم أعد المحاولة."
           }
         }
       }
@@ -6646,6 +6844,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "استورد ملف IPA من «الملفات» أو عبر رابط. يمكنك إضافة شهادة قبل التوقيع."
+          }
+        }
+      }
+    },
+    "Import an iOS device IPA instead of a Simulator build.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import an iOS device IPA instead of a Simulator build."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更换为面向真机（iOS Device）编译的 IPA 后重试。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استورد حزمة ⁦IPA⁩ مخصصة للأجهزة بدلًا من نسخة المحاكي."
           }
         }
       }
@@ -7338,6 +7558,28 @@
         }
       }
     },
+    "Invalid IPA package": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid IPA package"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IPA 结构无效"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حزمة IPA غير صالحة"
+          }
+        }
+      }
+    },
     "Invalid QR code": {
       "extractionState": "manual",
       "localizations": {
@@ -7380,6 +7622,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "رابط مزامنة Signa غير صالح. يلزم رابط signa://import-provider مع مزوّد HTTPS."
+          }
+        }
+      }
+    },
+    "Invalid app executable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid app executable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主程序无效或缺失"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الملف التنفيذي للتطبيق غير صالح"
+          }
+        }
+      }
+    },
+    "Invalid plugin (.dylib)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid plugin (.dylib)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件（.dylib）无效"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إضافة (.dylib) غير صالحة"
           }
         }
       }
@@ -10231,6 +10517,28 @@
         }
       }
     },
+    "Pre-sign check failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pre-sign check failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "签名前校验未通过"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فشل الفحص قبل التوقيع"
+          }
+        }
+      }
+    },
     "Preferences": {
       "extractionState": "manual",
       "localizations": {
@@ -10572,6 +10880,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "الإشعارات الفورية"
+          }
+        }
+      }
+    },
+    "Re-download or re-export a complete IPA and import it again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-download or re-export a complete IPA and import it again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该安装包可能已损坏或不完整，请重新下载或导出完整 IPA 后再导入。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "قد تكون الحزمة تالفة أو غير مكتملة. أعد تنزيل ملف ⁦IPA⁩ واستيراده مجددًا."
           }
         }
       }
@@ -11178,6 +11508,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "أزل الملحقات أو استخدم ملف تعريف عامًا مطابقًا."
+          }
+        }
+      }
+    },
+    "Remove this item from Library and import the IPA again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove this item from Library and import the IPA again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请从应用库删除此条目后重新导入 IPA。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "احذف هذا العنصر من المكتبة ثم أعد استيراد ملف ⁦IPA⁩."
           }
         }
       }
@@ -12775,6 +13127,28 @@
         }
       }
     },
+    "Signing failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signing failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "签名失败"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فشل التوقيع"
+          }
+        }
+      }
+    },
     "Signing profile": {
       "extractionState": "manual",
       "localizations": {
@@ -12817,6 +13191,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "توقّف التوقيع"
+          }
+        }
+      }
+    },
+    "Simulator build not supported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Simulator build not supported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持模拟器安装包"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حزمة المحاكي غير مدعومة"
           }
         }
       }
@@ -13166,6 +13562,72 @@
         }
       }
     },
+    "Step 1 · Unpack": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step 1 · Unpack"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 1 步 · 解包"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخطوة ١ · فك الحزمة"
+          }
+        }
+      }
+    },
+    "Step 2 · Prepare": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step 2 · Prepare"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 2 步 · 准备"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخطوة ٢ · التحضير"
+          }
+        }
+      }
+    },
+    "Step 3 · Sign": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step 3 · Sign"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 3 步 · 签名"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخطوة ٣ · التوقيع"
+          }
+        }
+      }
+    },
     "Step 4 · Verify": {
       "extractionState": "manual",
       "localizations": {
@@ -13185,6 +13647,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "الخطوة ٤ · التحقّق"
+          }
+        }
+      }
+    },
+    "Step 5 · Package": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step 5 · Package"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 5 步 · 打包"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخطوة ٥ · التغليف"
           }
         }
       }
@@ -13694,6 +14178,28 @@
         }
       }
     },
+    "The IPA is missing a valid Payload app bundle or Info.plist.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The IPA is missing a valid Payload app bundle or Info.plist."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 IPA 缺少有效的 ⁦Payload/*.app⁩ 应用包或 ⁦Info.plist⁩。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تفتقد حزمة ⁦IPA⁩ إلى مجلد تطبيق صالح أو ملف ⁦Info.plist⁩."
+          }
+        }
+      }
+    },
     "The IPA stays on this device. Only the install manifest is served online.": {
       "extractionState": "manual",
       "localizations": {
@@ -13713,6 +14219,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "يبقى ملف IPA على هذا الجهاز. لا تُقدَّم عبر الإنترنت إلا قائمة التثبيت."
+          }
+        }
+      }
+    },
+    "The app’s main executable is missing or not a valid Mach-O binary.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app’s main executable is missing or not a valid Mach-O binary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用主程序缺失或不是有效的 ⁦Mach-O⁩ 可执行文件。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الملف التنفيذي الرئيسي للتطبيق مفقود أو ليس ملف ⁦Mach-O⁩ صالحًا."
           }
         }
       }
@@ -13993,6 +14521,28 @@
         }
       }
     },
+    "The source IPA file is no longer available in Signa’s Library.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source IPA file is no longer available in Signa’s Library."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原始 IPA 文件已从 Signa 应用库中移除或不可读取。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم يعد ملف ⁦IPA⁩ الأصلي متاحًا في مكتبة ⁦Signa⁩."
+          }
+        }
+      }
+    },
     "These defaults apply to all future signings. If you aren’t sure what an option does, leave it off.": {
       "localizations": {
         "en": {
@@ -14011,6 +14561,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "تسري هذه الإعدادات على كل توقيع جديد. إذا لم تعرف وظيفة خيار ما، فاتركه معطّلًا."
+          }
+        }
+      }
+    },
+    "This IPA does not contain a 64-bit arm64 iOS binary.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This IPA does not contain a 64-bit arm64 iOS binary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 IPA 不包含现代 iOS 所需的 64 位 ⁦arm64⁩ 二进制架构。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يحتوي ملف ⁦IPA⁩ على ملف تنفيذي بمعمارية ⁦arm64⁩ المطلوبة لنظام ⁦iOS⁩."
           }
         }
       }
@@ -14034,6 +14606,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "ملف IPA غير صالح أو غير مدعوم. اختر ملفًا آخر."
+          }
+        }
+      }
+    },
+    "This IPA still has App Store FairPlay encryption and cannot be re-signed directly.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This IPA still has App Store FairPlay encryption and cannot be re-signed directly."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 IPA 仍带有 App Store FairPlay 加密，无法直接重签名。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يزال ملف ⁦IPA⁩ محميًا بتشفير ⁦FairPlay⁩ من متجر التطبيقات ولا يمكن إعادة توقيعه مباشرة."
+          }
+        }
+      }
+    },
+    "This IPA was built for the iOS Simulator and cannot run on a physical iPhone or iPad.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This IPA was built for the iOS Simulator and cannot run on a physical iPhone or iPad."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 IPA 是面向 iOS 模拟器编译的，无法安装到真机 iPhone 或 iPad 上运行。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم بناء ملف ⁦IPA⁩ لمحاكي ⁦iOS⁩ ولا يمكن تشغيله على جهاز فعلي."
           }
         }
       }
@@ -14636,6 +15252,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "فك الحزمة"
+          }
+        }
+      }
+    },
+    "Unsupported architecture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported architecture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "架构不受支持"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "معمارية غير مدعومة"
           }
         }
       }

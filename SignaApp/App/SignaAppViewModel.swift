@@ -1129,6 +1129,15 @@ public final class SignaAppViewModel {
                 apps.insert(signedItem, at: 0)
                 refreshStorageUsage()
             }
+        } catch SigningEngineError.preSignValidationFailed(let issue) {
+            guard activeSigningRunToken == runToken else { return }
+            activeSigningRunToken = nil
+            activeSigningJob?.phase = (issue == .missingIPAFile) ? .unpack : .prepare
+            activeSigningJob?.canCancel = false
+            activeSigningJob?.preSignIssue = issue
+            let message = SigningEngineError.preSignValidationFailed(issue).errorDescription
+            activeSigningJob?.errorMessage = message
+            lastBannerError = message
         } catch SigningEngineError.verificationFailed(let report) {
             guard activeSigningRunToken == runToken else { return }
             activeSigningRunToken = nil

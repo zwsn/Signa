@@ -625,6 +625,161 @@ final class SignaEngineTests: XCTestCase {
         if let sdk = readLCBuildVersionSDK(fromThinMachO64: signedExecData) {
             XCTAssertGreaterThanOrEqual(sdk, SigningOptionsPatcher.sdkVersion26_0_0)
         }
+
+        // 12. Scenario H: Pre-sign validation blocks encrypted main Mach-O & retained encrypted .appex
+        func injectEncryptionInfo64(into machOURL: URL, cryptID: UInt32) throws {
+            var data = try Data(contentsOf: machOURL)
+            guard data.count >= 32 else { return }
+            func readU32(_ i: Int) -> UInt32 {
+                UInt32(data[i]) | (UInt32(data[i + 1]) << 8) | (UInt32(data[i + 2]) << 16) | (UInt32(data[i + 3]) << 24)
+            }
+            func writeU32(_ val: UInt32, at i: Int) {
+                var le = val.littleEndian
+                withUnsafeBytes(of: &le) { bytes in
+                    for b in 0..<4 { data[i + b] = bytes[b] }
+                }
+            }
+            let ncmds = readU32(16)
+            let sizeofcmds = readU32(20)
+            let insertAt = Int(32 + sizeofcmds)
+            guard insertAt + 24 <= data.count else {
+                XCTFail("No header padding space to insert LC_ENCRYPTION_INFO_64")
+                return
+            }
+            writeU32(0x2C, at: insertAt)
+            writeU32(24, at: insertAt + 4)
+            writeU32(0x4000, at: insertAt + 8)
+            writeU32(0x4000, at: insertAt + 12)
+            writeU32(cryptID, at: insertAt + 16)
+            writeU32(0, at: insertAt + 20)
+            writeU32(ncmds + 1, at: 16)
+            writeU32(sizeofcmds + 24, at: 20)
+            try data.write(to: machOURL)
+        }
+
+        // H1: Encrypted main executable -> fails before .sign / .verify / .package
+        let encStage = root.appendingPathComponent("enc-main", isDirectory: true)
+        let encAppDir = encStage.appendingPathComponent("Payload/EncApp.app", isDirectory: true)
+        try fm.createDirectory(at: encAppDir, withIntermediateDirectories: true)
+        let encExecURL = encAppDir.appendingPathComponent("EncApp")
+        try runTool("/usr/bin/clang", args: ["-arch", "arm64", "-o", encExecURL.path, mainC.path])
+        try injectEncryptionInfo64(into: encExecURL, cryptID: 1)
+        let encInfo: [String: Any] = [
+            "CFBundleDisplayName": "EncApp",
+            "CFBundleName": "EncApp",
+            "CFBundleExecutable": "EncApp",
+            "CFBundleIdentifier": "org.signa.encapp",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleVersion": "1",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: encInfo, format: .xml, options: 0)
+            .write(to: encAppDir.appendingPathComponent("Info.plist"))
+        let encIPA = root.appendingPathComponent("EncApp.ipa")
+        try FastIPAArchive.archive(directory: encStage, to: encIPA, compression: .store)
+        let encItem = ImportedAppItem(
+            displayName: "EncApp",
+            bundleIdentifier: "org.signa.encapp",
+            version: "1.0.0",
+            fileSizeBytes: 1024,
+            ipaURL: encIPA
+        )
+        let encReq = SigningRequest(
+            app: encItem,
+            displayName: "EncApp",
+            bundleIdentifier: "org.signa.encapp",
+            version: "1.0.0",
+            identity: identity,
+            profile: profile,
+            extensionPolicy: .removeAll
+        )
+        final class PhaseRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [SigningPhase] = []
+            func append(_ phase: SigningPhase) { lock.lock(); items.append(phase); lock.unlock() }
+            func all() -> [SigningPhase] { lock.lock(); defer { lock.unlock() }; return items }
+        }
+        let recorder = PhaseRecorder()
+        do {
+            _ = try await engine.sign(encReq) { snap in recorder.append(snap.phase) }
+            XCTFail("Expected preSignValidationFailed(.encryptedBinary)")
+        } catch let error as SigningEngineError {
+            XCTAssertEqual(error, .preSignValidationFailed(.encryptedBinary(binaryPaths: ["EncApp"])))
+        }
+        let seenPhases = recorder.all()
+        XCTAssertFalse(seenPhases.contains(.sign))
+        XCTAssertFalse(seenPhases.contains(.verify))
+        XCTAssertFalse(seenPhases.contains(.package))
+
+        // H2: Decrypted main + encrypted .appex -> .removeAll succeeds, .keepAll fails
+        let encExtStage = root.appendingPathComponent("enc-ext", isDirectory: true)
+        let encExtAppDir = encExtStage.appendingPathComponent("Payload/EncExtHost.app", isDirectory: true)
+        let encExtPluginDir = encExtAppDir.appendingPathComponent("PlugIns/EncWidget.appex", isDirectory: true)
+        try fm.createDirectory(at: encExtPluginDir, withIntermediateDirectories: true)
+        let encExtMainURL = encExtAppDir.appendingPathComponent("EncExtHost")
+        try runTool("/usr/bin/clang", args: ["-arch", "arm64", "-o", encExtMainURL.path, mainC.path])
+        let encExtMainInfo: [String: Any] = [
+            "CFBundleDisplayName": "EncExtHost",
+            "CFBundleName": "EncExtHost",
+            "CFBundleExecutable": "EncExtHost",
+            "CFBundleIdentifier": "org.signa.encexthost",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleVersion": "1",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: encExtMainInfo, format: .xml, options: 0)
+            .write(to: encExtAppDir.appendingPathComponent("Info.plist"))
+        let encWidgetExecURL = encExtPluginDir.appendingPathComponent("EncWidget")
+        try runTool("/usr/bin/clang", args: ["-arch", "arm64", "-o", encWidgetExecURL.path, mainC.path])
+        try injectEncryptionInfo64(into: encWidgetExecURL, cryptID: 1)
+        let encWidgetInfo: [String: Any] = [
+            "CFBundleDisplayName": "EncWidget",
+            "CFBundleExecutable": "EncWidget",
+            "CFBundleIdentifier": "org.signa.encexthost.widget",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleVersion": "1",
+            "NSExtension": ["NSExtensionPointIdentifier": "com.apple.widgetkit-extension"],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: encWidgetInfo, format: .xml, options: 0)
+            .write(to: encExtPluginDir.appendingPathComponent("Info.plist"))
+        let encExtIPA = root.appendingPathComponent("EncExtHost.ipa")
+        try FastIPAArchive.archive(directory: encExtStage, to: encExtIPA, compression: .store)
+        let encExtItem = ImportedAppItem(
+            displayName: "EncExtHost",
+            bundleIdentifier: "org.signa.encexthost",
+            version: "1.0.0",
+            fileSizeBytes: 1024,
+            ipaURL: encExtIPA
+        )
+
+        // Remove extensions -> succeeds cleanly
+        let stripExtReq = SigningRequest(
+            app: encExtItem,
+            displayName: "EncExtHost Stripped",
+            bundleIdentifier: "org.signa.encexthost",
+            version: "1.0.0",
+            identity: identity,
+            profile: profile,
+            extensionPolicy: .removeAll
+        )
+        let stripExtRes = try await engine.sign(stripExtReq) { _ in }
+        XCTAssertEqual(stripExtRes.verificationReport?.isVerified, true)
+        XCTAssertEqual(stripExtRes.verificationReport?.passedCount, 7)
+
+        // Keep extensions -> blocked by pre-sign validator
+        let keepExtReq = SigningRequest(
+            app: encExtItem,
+            displayName: "EncExtHost Kept",
+            bundleIdentifier: "org.signa.encexthost",
+            version: "1.0.0",
+            identity: identity,
+            profile: wildProfile,
+            extensionPolicy: .keepAll
+        )
+        do {
+            _ = try await engine.sign(keepExtReq) { _ in }
+            XCTFail("Expected preSignValidationFailed for encrypted retained .appex")
+        } catch let error as SigningEngineError {
+            XCTAssertEqual(error, .preSignValidationFailed(.encryptedBinary(binaryPaths: ["PlugIns/EncWidget.appex/EncWidget"])))
+        }
     }
 
     func testSigningOptionsPatcherMachOSDK26() throws {

@@ -190,6 +190,10 @@ struct SignAppView: View {
                     showingProgress = false
                     model.dismissActiveSigningJob()
                     dismiss()
+                },
+                onEditSigning: {
+                    showingProgress = false
+                    model.dismissActiveSigningJob()
                 }
             )
         }

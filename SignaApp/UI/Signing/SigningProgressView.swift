@@ -8,6 +8,7 @@ struct SigningProgressView: View {
     let onChooseProfile: () -> Void
     let onInstallVerified: (ImportedAppItem) -> Void
     let onBackToApps: () -> Void
+    var onEditSigning: () -> Void = {}
 
     @Environment(SignaAppViewModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -58,7 +59,7 @@ struct SigningProgressView: View {
                 }
             }
         }
-        .navigationTitle(isFailed ? LocalizedStringKey("Verification failed") : "Signing")
+        .navigationTitle(failureNavigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .signaInteractivePop(enabled: isFailed)
@@ -234,7 +235,14 @@ struct SigningProgressView: View {
         .padding(.horizontal, 4)
     }
 
-    /// B33: Step 4 Verify failure — strictly BEFORE Install!
+    private var failureNavigationTitle: LocalizedStringKey {
+        guard isFailed else { return "Signing" }
+        if job?.preSignIssue != nil { return "Pre-sign check failed" }
+        if job?.verificationReport != nil || job?.phase == .verify { return "Verification failed" }
+        return "Signing failed"
+    }
+
+    /// B33: Pre-sign or Step 4 Verify failure — strictly BEFORE Install!
     private func verificationFailedContent(job: SigningJobSnapshot) -> some View {
         let summary = VerificationSummary(report: job.verificationReport)
         let failedChecks = job.verificationReport?.checks.compactMap { check -> (VerificationCheckKind, String, String)? in
@@ -243,10 +251,11 @@ struct SigningProgressView: View {
             }
             return nil
         } ?? []
+        let preSignIssue = job.preSignIssue
 
         return ScrollView {
             VStack(spacing: 18) {
-                Text("Step 4 · Verify")
+                Text(job.phase.stepPillLabel)
                     .font(.caption.bold())
                     .foregroundStyle(SignaTheme.caution)
                     .padding(.horizontal, 12)
@@ -260,10 +269,17 @@ struct SigningProgressView: View {
                     .accessibilityHidden(true)
 
                 VStack(spacing: 6) {
-                    Text(summary.missingProfile ? LocalizedStringKey("Missing provisioning profile") : "Verification failed")
-                        .font(.title2.bold())
-                        .foregroundStyle(SignaTheme.primary)
-                        .multilineTextAlignment(.center)
+                    if let preSignIssue {
+                        Text(preSignIssue.localizedTitle)
+                            .font(.title2.bold())
+                            .foregroundStyle(SignaTheme.primary)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text(summary.missingProfile ? LocalizedStringKey("Missing provisioning profile") : "Verification failed")
+                            .font(.title2.bold())
+                            .foregroundStyle(SignaTheme.primary)
+                            .multilineTextAlignment(.center)
+                    }
                     Text("No install request was sent to iOS.")
                         .font(.subheadline)
                         .foregroundStyle(SignaTheme.secondary)
@@ -278,7 +294,12 @@ struct SigningProgressView: View {
                                     .font(.subheadline.bold())
                             }
                             Spacer()
-                            if summary.missingProfile {
+                            if let preSignIssue {
+                                if case .encryptedBinary = preSignIssue {
+                                    LTRIsolated("FairPlay DRM", monospaced: true, singleLine: true)
+                                        .font(.caption.bold())
+                                }
+                            } else if summary.missingProfile {
                                 LTRIsolated("0xe8008015", monospaced: true, singleLine: true)
                                     .font(.caption.bold())
                             }
@@ -287,7 +308,45 @@ struct SigningProgressView: View {
                         .padding(11)
                         .background(SignaTheme.blockBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                        if let first = failedChecks.first {
+                        if let preSignIssue {
+                            Text(preSignIssue.localizedReason)
+                                .font(.subheadline)
+                                .foregroundStyle(SignaTheme.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            if case .encryptedBinary(let paths) = preSignIssue, !paths.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Encrypted binaries")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(SignaTheme.secondary)
+                                    ForEach(Array(paths.prefix(3)), id: \.self) { path in
+                                        LTRIsolated(path, monospaced: true, singleLine: true, truncation: .middle)
+                                            .font(.caption)
+                                            .foregroundStyle(SignaTheme.primary)
+                                    }
+                                    if paths.count > 3 {
+                                        Text("+\(paths.count - 3) more")
+                                            .font(.caption)
+                                            .foregroundStyle(SignaTheme.quiet)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(SignaTheme.base, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            } else if case .invalidInjectedDylib(let fileName, _) = preSignIssue {
+                                LTRIsolated(fileName, monospaced: true, singleLine: true, truncation: .middle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(SignaTheme.primary)
+                            }
+
+                            Text("How to fix")
+                                .font(.caption.bold())
+                                .foregroundStyle(SignaTheme.secondary)
+                            Text(preSignIssue.localizedRepair)
+                                .font(.footnote)
+                                .foregroundStyle(SignaTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let first = failedChecks.first {
                             Text(first.1)
                                 .font(.subheadline)
                                 .foregroundStyle(SignaTheme.primary)
@@ -309,14 +368,30 @@ struct SigningProgressView: View {
                 }
 
                 VStack(spacing: 10) {
-                    Button("Choose Profile", action: onChooseProfile)
-                        .buttonStyle(SignaPrimaryCapsuleButtonStyle())
+                    if let preSignIssue {
+                        if case .invalidInjectedDylib = preSignIssue {
+                            Button("Edit Signing", action: onEditSigning)
+                                .buttonStyle(SignaPrimaryCapsuleButtonStyle())
 
-                    Button("Back to Apps", action: onBackToApps)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(SignaTheme.secondary)
-                        .frame(minHeight: 44)
-                        .buttonStyle(.plain)
+                            Button("Back to Apps", action: onBackToApps)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(SignaTheme.secondary)
+                                .frame(minHeight: 44)
+                                .buttonStyle(.plain)
+                        } else {
+                            Button("Back to Apps", action: onBackToApps)
+                                .buttonStyle(SignaPrimaryCapsuleButtonStyle())
+                        }
+                    } else {
+                        Button("Choose Profile", action: onChooseProfile)
+                            .buttonStyle(SignaPrimaryCapsuleButtonStyle())
+
+                        Button("Back to Apps", action: onBackToApps)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(SignaTheme.secondary)
+                            .frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                    }
                 }
             }
             .padding(.horizontal, SignaTheme.outerPadding)
@@ -347,6 +422,67 @@ private extension SigningPhase {
         case .verify: "Verify"
         case .package: "Package"
         case .install: "Install"
+        }
+    }
+
+    var stepPillLabel: LocalizedStringKey {
+        switch self {
+        case .unpack: "Step 1 · Unpack"
+        case .prepare: "Step 2 · Prepare"
+        case .sign: "Step 3 · Sign"
+        case .verify: "Step 4 · Verify"
+        case .package: "Step 5 · Package"
+        case .download, .install: "Step 4 · Verify"
+        }
+    }
+}
+
+private extension PreSignValidationIssue {
+    var localizedTitle: LocalizedStringKey {
+        switch self {
+        case .encryptedBinary: "App is encrypted"
+        case .unsupportedArchitecture: "Unsupported architecture"
+        case .simulatorBinary: "Simulator build not supported"
+        case .missingExecutable, .invalidExecutable: "Invalid app executable"
+        case .invalidAppBundle, .missingInfoPlist: "Invalid IPA package"
+        case .missingIPAFile: "IPA file not found"
+        case .invalidInjectedDylib: "Invalid plugin (.dylib)"
+        }
+    }
+
+    var localizedReason: LocalizedStringKey {
+        switch self {
+        case .encryptedBinary:
+            "This IPA still has App Store FairPlay encryption and cannot be re-signed directly."
+        case .unsupportedArchitecture:
+            "This IPA does not contain a 64-bit arm64 iOS binary."
+        case .simulatorBinary:
+            "This IPA was built for the iOS Simulator and cannot run on a physical iPhone or iPad."
+        case .missingExecutable, .invalidExecutable:
+            "The app’s main executable is missing or not a valid Mach-O binary."
+        case .invalidAppBundle, .missingInfoPlist:
+            "The IPA is missing a valid Payload app bundle or Info.plist."
+        case .missingIPAFile:
+            "The source IPA file is no longer available in Signa’s Library."
+        case .invalidInjectedDylib:
+            "A selected plugin (.dylib) is unreadable, encrypted, or not a valid arm64 iOS dynamic library."
+        }
+    }
+
+    var localizedRepair: LocalizedStringKey {
+        switch self {
+        case .encryptedBinary:
+            "Import a decrypted IPA (for example, an open-source release or decrypted dump) and try signing again."
+        case .unsupportedArchitecture:
+            "Import a 64-bit arm64 iOS IPA built for physical devices."
+        case .simulatorBinary:
+            "Import an iOS device IPA instead of a Simulator build."
+        case .missingExecutable, .invalidExecutable, .invalidAppBundle, .missingInfoPlist:
+            "Re-download or re-export a complete IPA and import it again."
+        case .missingIPAFile:
+            "Remove this item from Library and import the IPA again."
+        case .invalidInjectedDylib:
+            "Go back to Sign App, remove this plugin, or replace it with a decrypted arm64 iOS .dylib."
         }
     }
 }

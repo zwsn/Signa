@@ -108,6 +108,9 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         // Phase 1: Unpack IPA
         onProgress(snapshot(phase: .unpack, fraction: 0.05))
         try ensureNotCancelled()
+        guard fm.fileExists(atPath: request.app.ipaURL.path) else {
+            throw SigningEngineError.preSignValidationFailed(.missingIPAFile)
+        }
         try FastIPAArchive.extract(zipURL: request.app.ipaURL, to: unpackDir) { processed, total in
             guard total > 0 else { return }
             if processed == total || processed % 25 == 0 {
@@ -122,7 +125,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
 
         let payloadDir = unpackDir.appendingPathComponent("Payload", isDirectory: true)
         guard let appBundleURL = try findMainAppBundle(in: payloadDir) else {
-            throw SigningEngineError.failed("No Payload/*.app bundle found after extraction.")
+            throw SigningEngineError.preSignValidationFailed(.invalidAppBundle)
         }
         // Ensure extracted read-only binaries/frameworks (e.g. 0555 frameworks) are writable before zsign opens them O_RDWR.
         try makeTreeWritable(at: appBundleURL)
@@ -187,6 +190,17 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
                     try profileData.write(to: extProvURL, options: .atomic)
                 }
             }
+        }
+
+        // Pre-sign IPA validation (FairPlay encryption, arm64, Simulator, bundle integrity, injected dylibs)
+        // Runs after extension removal so stripped encrypted .appex bundles do not false-positive.
+        do {
+            try PreSignIPAValidator.validate(
+                appBundleURL: appBundleURL,
+                injectedDylibURLs: request.injectedDylibURLs
+            )
+        } catch let issue as PreSignValidationIssue {
+            throw SigningEngineError.preSignValidationFailed(issue)
         }
 
         // Apply per-signing / default plist & Mach-O options before zsign computes CodeResources.

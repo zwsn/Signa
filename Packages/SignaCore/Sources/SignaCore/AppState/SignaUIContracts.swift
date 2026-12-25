@@ -336,6 +336,7 @@ public struct SigningJobSnapshot: Identifiable, Sendable, Equatable {
     public var transportUsed: OTAInstallMode
     public var sentToiOS: Bool
     public var bytesTransferred: Int64
+    public var preSignIssue: PreSignValidationIssue?
     public var errorMessage: String?
 
     public init(
@@ -352,6 +353,7 @@ public struct SigningJobSnapshot: Identifiable, Sendable, Equatable {
         transportUsed: OTAInstallMode = .localZeroUpload,
         sentToiOS: Bool = false,
         bytesTransferred: Int64 = 0,
+        preSignIssue: PreSignValidationIssue? = nil,
         errorMessage: String? = nil
     ) {
         self.jobID = jobID
@@ -367,6 +369,7 @@ public struct SigningJobSnapshot: Identifiable, Sendable, Equatable {
         self.transportUsed = transportUsed
         self.sentToiOS = sentToiOS
         self.bytesTransferred = bytesTransferred
+        self.preSignIssue = preSignIssue
         self.errorMessage = errorMessage
     }
 }
@@ -495,6 +498,7 @@ public struct SignaSigningActivityAttributes: ActivityAttributes, Sendable {
 public enum SigningEngineError: LocalizedError, Equatable {
     case engineUnavailable
     case cancelled
+    case preSignValidationFailed(PreSignValidationIssue)
     case verificationFailed(VerificationReport)
     case failed(String)
 
@@ -504,6 +508,8 @@ public enum SigningEngineError: LocalizedError, Equatable {
             "On-device signing engine is not yet linked (Phase 2B in progress)."
         case .cancelled:
             "Signing was cancelled."
+        case .preSignValidationFailed(let issue):
+            issue.fallbackDescription
         case .verificationFailed(let report):
             report.checks.compactMap { check -> String? in
                 if case .failed(let reason, _) = check.outcome { return reason }
