@@ -26,11 +26,20 @@ struct SignAppView: View {
     @State private var didSnapshotGlobalOptions = false
     @State private var embeddedDylibs: [EmbeddedDylibInfo] = []
     @State private var iconError: LocalizedStringKey?
+    @State private var dylibError: LocalizedStringKey?
     @FocusState private var focus: Field?
     @Environment(\.colorSchemeContrast) private var contrast
 
     private enum Field { case name, bundle }
-    private static let dylibType = UTType(filenameExtension: "dylib") ?? .data
+    private static let dylibContentTypes: [UTType] = {
+        var types: [UTType] = []
+        for candidate in [UTType("com.apple.mach-o-dylib"), UTType(filenameExtension: "dylib")] {
+            if let candidate, !types.contains(candidate) {
+                types.append(candidate)
+            }
+        }
+        return types
+    }()
 
     init(app: ImportedAppItem, onVerifiedInstall: @escaping (ImportedAppItem) -> Void) {
         self.app = app
@@ -166,7 +175,7 @@ struct SignAppView: View {
         }
         .fileImporter(
             isPresented: $showingDylibPicker,
-            allowedContentTypes: [Self.dylibType, .data],
+            allowedContentTypes: Self.dylibContentTypes,
             allowsMultipleSelection: true,
             onCompletion: handleDylibSelection
         )
@@ -570,6 +579,7 @@ struct SignAppView: View {
                         .foregroundStyle(SignaTheme.primary)
                     Spacer()
                     Button {
+                        dylibError = nil
                         showingDylibPicker = true
                     } label: {
                         HStack(spacing: 5) {
@@ -670,6 +680,7 @@ struct SignAppView: View {
                                         .foregroundStyle(SignaTheme.ink)
                                     Button {
                                         draft.libraries.removeAll { $0 == libURL }
+                                        dylibError = nil
                                     } label: {
                                         SignaGlyph(name: "close", size: 12)
                                             .foregroundStyle(SignaTheme.ink.opacity(0.75))
@@ -685,6 +696,13 @@ struct SignAppView: View {
                             }
                         }
                     }
+                }
+
+                if let dylibError {
+                    Text(dylibError)
+                        .font(.footnote)
+                        .foregroundStyle(SignaTheme.block)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .frame(minHeight: SignaTheme.minimumTarget)
@@ -713,11 +731,24 @@ struct SignAppView: View {
     private func handleDylibSelection(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            for url in urls where url.isFileURL && !draft.libraries.contains(url) {
-                draft.libraries.append(url)
+            dylibError = nil
+            var rejectedNonDylib = false
+            for url in urls where url.isFileURL {
+                guard url.pathExtension.lowercased() == "dylib" else {
+                    rejectedNonDylib = true
+                    continue
+                }
+                if !draft.libraries.contains(url) {
+                    draft.libraries.append(url)
+                }
             }
-        case .failure:
-            break
+            if rejectedNonDylib {
+                dylibError = "Please choose .dylib plugin files."
+            }
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled {
+                dylibError = "Please choose .dylib plugin files."
+            }
         }
     }
 }

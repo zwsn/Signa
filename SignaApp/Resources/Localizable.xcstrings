@@ -10469,6 +10469,28 @@
         }
       }
     },
+    "Please choose .dylib plugin files.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please choose .dylib plugin files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 .dylib 格式的插件文件。"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يرجى اختيار ملفات إضافات بصيغة ⁦.dylib⁩."
+          }
+        }
+      }
+    },
     "Please choose .mobileprovision profile files.": {
       "localizations": {
         "en": {

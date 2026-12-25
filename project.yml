@@ -48,6 +48,14 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - mobileprovision
+          - UTTypeIdentifier: com.apple.mach-o-dylib
+            UTTypeDescription: Dynamic Library
+            UTTypeConformsTo:
+              - public.unix-executable
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - dylib
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: com.signa.app.deeplink
