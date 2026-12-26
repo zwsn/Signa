@@ -373,6 +373,7 @@ public struct CertSyncProviderClient: Sendable {
         guard let p12Data = Data(base64Encoded: wire.bundle.p12.contentBase64) else {
             throw CertSyncError.invalidBase64(wire.bundle.p12.filename)
         }
+        guard !p12Data.isEmpty else { throw CertSyncError.invalidResponse }
         let actualP12Hash = HexEncoding.lowercaseHex(SHA256.hash(data: p12Data))
         guard actualP12Hash == wire.bundle.p12.sha256.lowercased() else {
             throw CertSyncError.digestMismatch(filename: wire.bundle.p12.filename)
@@ -383,6 +384,7 @@ public struct CertSyncProviderClient: Sendable {
             guard let profData = Data(base64Encoded: prof.contentBase64) else {
                 throw CertSyncError.invalidBase64(prof.filename)
             }
+            guard !profData.isEmpty else { throw CertSyncError.invalidResponse }
             let actualHash = HexEncoding.lowercaseHex(SHA256.hash(data: profData))
             guard actualHash == prof.sha256.lowercased() else {
                 throw CertSyncError.digestMismatch(filename: prof.filename)
