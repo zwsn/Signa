@@ -265,7 +265,8 @@ public enum PreSignIPAValidator {
         let cpuType = readUInt32(headerBytes, at: 4, swap: swap)
         let ncmds = Int(readUInt32(headerBytes, at: 16, swap: swap))
         let sizeofcmds = UInt64(readUInt32(headerBytes, at: 20, swap: swap))
-        guard sizeofcmds <= sliceSize - headerSize, sizeofcmds <= maxLoadCommandsBytes else {
+        guard sizeofcmds <= sliceSize - headerSize, sizeofcmds <= maxLoadCommandsBytes,
+              UInt64(ncmds) <= sizeofcmds / 8 else {
             throw MachOError.truncated
         }
 
@@ -281,24 +282,28 @@ public enum PreSignIPAValidator {
             let cmdsize = Int(readUInt32(commands, at: cursor + 4, swap: swap))
             guard cmdsize >= 8, cmdsize <= commands.count - cursor else { throw MachOError.truncated }
 
-            if cmd == lcEncryptionInfo && cmdsize >= 20 {
+            switch cmd {
+            case lcEncryptionInfo, lcEncryptionInfo64:
+                guard cmdsize >= (cmd == lcEncryptionInfo64 ? 24 : 20) else { throw MachOError.truncated }
                 if readUInt32(commands, at: cursor + 16, swap: swap) != 0 {
                     isEncrypted = true
                 }
-            } else if cmd == lcEncryptionInfo64 && cmdsize >= 24 {
-                if readUInt32(commands, at: cursor + 16, swap: swap) != 0 {
-                    isEncrypted = true
-                }
-            } else if cmd == lcBuildVersion && cmdsize >= 24 {
-                let platform = readUInt32(commands, at: cursor + 8, swap: swap)
-                platforms.insert(platform)
-            } else if cmd == lcVersionMinIPhoneOS {
+            case lcBuildVersion:
+                guard cmdsize >= 24 else { throw MachOError.truncated }
+                let tools = Int(readUInt32(commands, at: cursor + 20, swap: swap))
+                guard tools <= (cmdsize - 24) / 8 else { throw MachOError.truncated }
+                platforms.insert(readUInt32(commands, at: cursor + 8, swap: swap))
+            case lcVersionMinIPhoneOS:
+                guard cmdsize >= 16 else { throw MachOError.truncated }
                 hasLegacyIOSVersionMin = true
+            default:
+                break
             }
 
             cursor += cmdsize
         }
 
+        guard cursor == commands.count else { throw MachOError.truncated }
         return MachOSliceSummary(
             cpuType: cpuType,
             isEncrypted: isEncrypted,
