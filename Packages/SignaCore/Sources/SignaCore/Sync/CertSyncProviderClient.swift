@@ -153,6 +153,12 @@ public final class NoCrossOriginRedirectDelegate: NSObject, URLSessionTaskDelega
         self.allowedOrigin = allowedOrigin
     }
 
+    fileprivate static func permits(_ destination: URL, from origin: URL) -> Bool {
+        origin.scheme?.lowercased() == "https" && RemoteHTTPSHost.isValid(destination)
+            && destination.host?.lowercased() == origin.host?.lowercased()
+            && (destination.port ?? 443) == (origin.port ?? 443)
+    }
+
     public func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -160,11 +166,7 @@ public final class NoCrossOriginRedirectDelegate: NSObject, URLSessionTaskDelega
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard let nextURL = request.url,
-              nextURL.scheme?.lowercased() == "https",
-              nextURL.host?.lowercased() == allowedOrigin.host?.lowercased(),
-              nextURL.port == allowedOrigin.port
-        else {
+        guard let nextURL = request.url, Self.permits(nextURL, from: allowedOrigin) else {
             completionHandler(nil)
             return
         }
@@ -176,7 +178,7 @@ public struct URLSessionCertSyncTransport: CertSyncHTTPTransport {
     public init() {}
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        guard let url = request.url else {
+        guard let url = request.url, RemoteHTTPSHost.isValid(url) else {
             throw CertSyncError.invalidProviderOrigin
         }
         let delegate = NoCrossOriginRedirectDelegate(allowedOrigin: url)
@@ -228,22 +230,25 @@ public struct CertSyncProviderClient: Sendable {
     }
 
     public static func parseDeepLink(_ url: URL) throws -> CertSyncDeepLink {
-        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              comps.scheme?.lowercased() == "signa",
-              comps.host?.lowercased() == "import-provider"
-        else {
+        // Match the route literally: URLComponents.port is nil for some malformed ports.
+        let route = url.absoluteString.prefix { $0 != "?" }.lowercased()
+        guard route == "signa://import-provider" || route == "signa://import-provider/",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              comps.fragment == nil else {
             throw CertSyncError.invalidDeepLink
         }
-        guard let providerRaw = comps.queryItems?.first(where: { $0.name == "provider" })?.value else {
+        let items = comps.queryItems ?? []
+        let providers = items.filter { $0.name == "provider" }
+        let tokens = items.filter { $0.name == "token" }
+        guard providers.count <= 1, tokens.count <= 1 else { throw CertSyncError.invalidDeepLink }
+        guard let providerRaw = providers.first?.value else {
             throw CertSyncError.invalidProviderOrigin
         }
         let origin = try validateProviderOrigin(providerRaw)
-        guard let token = comps.queryItems?.first(where: { $0.name == "token" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !token.isEmpty
-        else {
-            throw CertSyncError.missingToken
-        }
+        guard let raw = tokens.first?.value else { throw CertSyncError.missingToken }
+        guard raw.rangeOfCharacter(from: .controlCharacters) == nil else { throw CertSyncError.invalidDeepLink }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { throw CertSyncError.missingToken }
         return CertSyncDeepLink(providerOrigin: origin, token: token)
     }
 
@@ -334,7 +339,13 @@ public struct CertSyncProviderClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
-        return try await transport.send(request)
+        let (data, response) = try await transport.send(request)
+        guard let destination = response.url,
+              NoCrossOriginRedirectDelegate.permits(destination, from: url),
+              !(300..<400).contains(response.statusCode) else {
+            throw CertSyncError.crossOriginRedirectBlocked
+        }
+        return (data, response)
     }
 
     private func decodeAPIError(statusCode: Int, data: Data) -> CertSyncError {
