@@ -322,7 +322,7 @@ public final class SignaAppViewModel {
         guard !didSeedOfficialSource else { return }
         didSeedOfficialSource = true
         let officialURL = SignaDefaults.officialSourceURL
-        if !sources.contains(where: { $0.feedURL == officialURL }) {
+        if subscribedSource(for: officialURL) == nil {
             let official = SubscribedSource(
                 feedURL: officialURL,
                 hostname: officialURL.host ?? "udidsign.com",

@@ -126,15 +126,33 @@ extension SignaAppViewModel {
         return data
     }
 
+    // Match the HTTPS request target without rewriting stored IDs, origin URLs or signed queries.
+    private static func sameSourceEndpoint(_ lhs: URL, _ rhs: URL) -> Bool {
+        if lhs == rhs { return true }
+        guard let host = lhs.host, let otherHost = rhs.host,
+              host.caseInsensitiveCompare(otherHost) == .orderedSame,
+              lhs.scheme?.lowercased() == "https", rhs.scheme?.lowercased() == "https",
+              lhs.user == nil, rhs.user == nil, lhs.password == nil, rhs.password == nil,
+              (lhs.port ?? 443) == (rhs.port ?? 443),
+              lhs.query(percentEncoded: true) == rhs.query(percentEncoded: true) else { return false }
+        let left = lhs.path(percentEncoded: true)
+        let right = rhs.path(percentEncoded: true)
+        return (left.isEmpty ? "/" : left) == (right.isEmpty ? "/" : right)
+    }
+
+    func subscribedSource(for url: URL) -> SubscribedSource? {
+        sources.first { Self.sameSourceEndpoint($0.feedURL, url) }
+    }
+
     /// Direct Add Source (no preview step): validates HTTPS synchronously, adds a compact pending row,
     /// and resolves into either a subscribed source card or an inline single-row retry icon.
     @discardableResult
     public func addSource(rawURL: String) throws -> AddSourceOutcome {
         let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
-        if let existing = sources.first(where: { $0.feedURL == url }) {
+        if let existing = subscribedSource(for: url) {
             return .duplicate(existingID: existing.id)
         }
-        if let pending = pendingSourceAdds.first(where: { $0.feedURL == url }) {
+        if let pending = pendingSourceAdds.first(where: { Self.sameSourceEndpoint($0.feedURL, url) }) {
             if case .failed = pending.status {
                 retryPendingSourceAdd(id: pending.id)
             }
@@ -175,7 +193,7 @@ extension SignaAppViewModel {
         guard let index = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
         let feed = try UniversalSourceParser.parse(data: data, sourceURL: pendingSourceAdds[index].feedURL)
         pendingSourceAdds.remove(at: index)
-        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
+        guard subscribedSource(for: feed.sourceURL) == nil else { return }
         sources.insert(
             SubscribedSource(
                 feedURL: feed.sourceURL,
@@ -191,7 +209,7 @@ extension SignaAppViewModel {
     }
 
     public func subscribe(to feed: ParsedSourceFeed) {
-        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
+        guard subscribedSource(for: feed.sourceURL) == nil else { return }
         sources.append(
             SubscribedSource(
                 feedURL: feed.sourceURL,

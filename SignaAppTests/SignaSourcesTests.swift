@@ -310,6 +310,53 @@ final class SignaSourcesTests: XCTestCase {
     }
 
     @MainActor
+    func testEquivalentHTTPSOriginsReuseRowsWithoutChangingTheStoredURLOrQuery() throws {
+        let probe = FeedRequests()
+        let model = probe.model(count: 0)
+        let original = "https://feed.example/Apps?channel=Test%2FB&tag=A"
+        let alias = "HTTPS://FEED.EXAMPLE:443/Apps?channel=Test%2FB&tag=A#section"
+        let first = try model.addSource(rawURL: original)
+        let pending = try XCTUnwrap(model.pendingSourceAdds.first)
+        XCTAssertEqual(try model.addSource(rawURL: alias), first)
+        XCTAssertEqual(model.pendingSourceAdds, [pending])
+        try model.finishPendingSourceAdd(id: pending.id, data: FeedRequests.data)
+        XCTAssertEqual(try model.addSource(rawURL: alias), .duplicate(existingID: original))
+        let aliasFeed = try UniversalSourceParser.parse(data: FeedRequests.data, sourceURL: XCTUnwrap(URL(string: alias)))
+        model.subscribe(to: aliasFeed)
+        XCTAssertEqual(model.sources.map(\.id), [original])
+        XCTAssertEqual(model.sources.first?.feed?.apps.first?.sourceURL.absoluteString, original)
+        let late = PendingSourceAdd(feedURL: aliasFeed.sourceURL, hostname: "feed.example")
+        model.pendingSourceAdds = [late]
+        try model.finishPendingSourceAdd(id: late.id, data: FeedRequests.data)
+        XCTAssertEqual(model.sources.map(\.id), [original])
+        for different in [
+            "https://feed.example/apps?channel=Test%2FB&tag=A",
+            "https://feed.example/Apps/?channel=Test%2FB&tag=A",
+            "https://feed.example/Apps?channel=Test%2FB&tag=B",
+            "https://feed.example:8443/Apps?channel=Test%2FB&tag=A",
+            "https://feed.example/Apps?channel=Test/B&tag=A",
+        ] {
+            guard case .started(let id) = try model.addSource(rawURL: different) else {
+                return XCTFail("Different feed merged: \(different)")
+            }
+            model.removePendingSourceAdd(id: id)
+        }
+        XCTAssertTrue(model.pendingSourceAdds.isEmpty)
+    }
+
+    @MainActor
+    func testEmptyPathAndSlashReferToTheSameFeedButDoNotRewriteTheSubscriptionID() throws {
+        let probe = FeedRequests()
+        let model = probe.model(count: 0)
+        let raw = "https://Feed.example:443"
+        let parsed = try UniversalSourceParser.parse(data: FeedRequests.data, sourceURL: XCTUnwrap(URL(string: raw)))
+        model.subscribe(to: parsed)
+        XCTAssertEqual(try model.addSource(rawURL: "https://feed.example/"), .duplicate(existingID: raw))
+        XCTAssertEqual(model.sources.map(\.id), [raw])
+        XCTAssertTrue(model.pendingSourceAdds.isEmpty)
+    }
+
+    @MainActor
     func testAddingAFailedPendingURLRetriesTheSameRowOnlyOnce() async throws {
         let probe = FeedRequests()
         let model = probe.model(count: 0)
