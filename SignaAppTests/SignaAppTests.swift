@@ -118,6 +118,40 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testReimportedProfileReplacesSameUUIDInMemoryAndOnDisk() throws {
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let keys = InMemoryKeychainStore()
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        let identity = try XCTUnwrap(SignaAppViewModel.preview.selectedIdentity)
+        let original = try XCTUnwrap(identity.profiles.first)
+        model.identities = [identity]
+        try keys.saveSecret(Data([1]), account: "\(identity.id).p12")
+        let plist: [String: Any] = [
+            "UUID": original.uuid, "Name": "Updated", "TeamIdentifier": [identity.teamID],
+            "DeveloperCertificates": original.developerCertificates, "ExpirationDate": original.expirationDate,
+            "Entitlements": ["application-identifier": original.applicationIdentifier]
+        ]
+        let xml = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let content = DERParser.encodeSequence([
+            DERParser.encodeOID("1.2.840.113549.1.7.1"),
+            DERParser.encodeExplicitContext(tagNumber: 0, content: DERParser.encodeOctetString(xml))
+        ])
+        let envelope = DERParser.encodeSequence([
+            DERParser.encodeInteger(Data([1])), DERParser.encodeTLV(tag: 0x31, content: Data()), content
+        ])
+        let data = DERParser.encodeSequence([
+            DERParser.encodeOID(CMSUnwrapper.signedDataOID),
+            DERParser.encodeExplicitContext(tagNumber: 0, content: envelope)
+        ])
+        let updated = try model.importProvisioningProfile(data: data)
+        XCTAssertEqual(model.identities.first?.profiles.count, identity.profiles.count)
+        XCTAssertEqual(model.identities.first?.profiles.first, updated)
+        model.flushPersistence()
+        XCTAssertEqual(try store.load(keychainStore: keys)?.identities.first?.profiles.first, updated)
+    }
+
+    @MainActor
     func testFailedCertificateDeletionCanBeRetriedWithoutLosingSelection() throws {
         struct FailOnce: KeychainStoreProtocol {
             let store = InMemoryKeychainStore()

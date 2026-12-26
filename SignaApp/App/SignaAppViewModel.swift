@@ -960,14 +960,19 @@ public final class SignaAppViewModel {
         }
 
         let payload = try await syncClient.exchangeToken(providerOrigin: providerOrigin, token: token)
-        if let udid = payload.deviceUDID?.trimmingCharacters(in: .whitespacesAndNewlines), !udid.isEmpty {
-            boundOrderUDID = udid
-        }
-        return try ingestCertificate(
+        return try ingestProviderCertificate(payload)
+    }
+
+    private func ingestProviderCertificate(_ payload: VerifiedCertSyncPayload) throws -> CertificateIdentity {
+        let identity = try ingestCertificate(
             p12Data: payload.p12Data,
             password: payload.p12Password,
             profilePayloads: payload.profiles.map(\.data)
         )
+        if let udid = payload.deviceUDID?.trimmingCharacters(in: .whitespacesAndNewlines), !udid.isEmpty {
+            boundOrderUDID = udid
+        }
+        return identity
     }
 
     @discardableResult
@@ -982,14 +987,7 @@ public final class SignaAppViewModel {
         do {
             let payload = try await syncClient.importByOrder(providerOrigin: providerOrigin, orderNo: orderNo)
             orderImportRateLimitUntil = nil
-            if let orderUDID = payload.deviceUDID?.trimmingCharacters(in: .whitespacesAndNewlines), !orderUDID.isEmpty {
-                boundOrderUDID = orderUDID
-            }
-            return try ingestCertificate(
-                p12Data: payload.p12Data,
-                password: payload.p12Password,
-                profilePayloads: payload.profiles.map(\.data)
-            )
+            return try ingestProviderCertificate(payload)
         } catch let error as CertSyncError {
             if case .apiError(let statusCode, let detail) = error,
                statusCode == 429 || detail.code == "RATE_LIMITED" {
@@ -1081,10 +1079,11 @@ public final class SignaAppViewModel {
             }
         }
 
+        // Resolve/create the destination before modifying any credentials.
+        let profilesDir = try managedProfilesDirectory(for: certInfo.sha256Fingerprint)
         try keychainStore.saveSecret(p12Data, account: "\(certInfo.sha256Fingerprint).p12")
         try keychainStore.saveSecret(Data(password.utf8), account: "\(certInfo.sha256Fingerprint).password")
 
-        let profilesDir = try managedProfilesDirectory(for: certInfo.sha256Fingerprint)
         for (profile, rawData) in zip(parsedProfiles, profilePayloads) {
             let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
             try rawData.write(to: dest, options: .atomic)
@@ -1099,16 +1098,15 @@ public final class SignaAppViewModel {
 
         let teamID = certInfo.teamID ?? parsedProfiles.first?.primaryTeamID ?? ""
         if let existingIdx = identities.firstIndex(where: { $0.id == certInfo.sha256Fingerprint }) {
-            for profile in parsedProfiles where !identities[existingIdx].profiles.contains(where: { $0.uuid == profile.uuid }) {
-                identities[existingIdx].profiles.append(profile)
+            var updated = identities[existingIdx]
+            for profile in parsedProfiles { updated.mergeProfile(profile) }
+            if updated.defaultProfileUUID == nil {
+                updated.defaultProfileUUID = updated.matchingExplicitProfile()?.uuid ?? updated.profiles.first?.uuid
             }
-            if identities[existingIdx].defaultProfileUUID == nil {
-                identities[existingIdx].defaultProfileUUID = identities[existingIdx].matchingExplicitProfile()?.uuid
-                    ?? identities[existingIdx].profiles.first?.uuid
-            }
-            selectedIdentityID = identities[existingIdx].id
-            selectedProfileUUID = identities[existingIdx].defaultProfileUUID
-            let targetID = identities[existingIdx].id
+            identities[existingIdx] = updated
+            selectedIdentityID = updated.id
+            selectedProfileUUID = updated.defaultProfileUUID
+            let targetID = updated.id
             Task { await refreshOCSPStatus(forIdentityID: targetID) }
             return identities[existingIdx]
         }
@@ -1160,9 +1158,7 @@ public final class SignaAppViewModel {
             let profilesDir = try managedProfilesDirectory(for: identities[idx].sha256Fingerprint)
             let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
             try data.write(to: dest, options: .atomic)
-            if !identities[idx].profiles.contains(where: { $0.uuid == profile.uuid }) {
-                identities[idx].profiles.append(profile)
-            }
+            identities[idx].mergeProfile(profile)
         }
         return profile
     }
@@ -2160,6 +2156,16 @@ public final class SignaAppViewModel {
         )
         vm.cacheSizeBytes = 18_700_000
         return vm
+    }
+}
+
+private extension CertificateIdentity {
+    mutating func mergeProfile(_ profile: ProvisioningProfile) {
+        if let index = profiles.firstIndex(where: { $0.uuid == profile.uuid }) {
+            profiles[index] = profile
+        } else {
+            profiles.append(profile)
+        }
     }
 }
 
