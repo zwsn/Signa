@@ -152,13 +152,14 @@ final class BackgroundIPADownloadManager: NSObject {
             var live = Set<UUID>()
             for case let task as URLSessionDownloadTask in snapshot {
                 let id = task.taskIdentifier
-                if task.state != .completed, let transfer = PendingIPADownload.identifier(task.taskDescription) {
-                    live.insert(transfer)
+                if task.state == .running || task.state == .suspended,
+                   endedDuringReconnect?.contains(id) == false, registrations[id] == nil,
+                   case .active(let context?) = registration(for: task) {
+                    onProgress?(context, task.countOfBytesReceived, task.countOfBytesExpectedToReceive)
                 }
-                guard task.state == .running || task.state == .suspended,
-                      endedDuringReconnect?.contains(id) == false, registrations[id] == nil,
-                      case .active(let context?) = registration(for: task) else { continue }
-                onProgress?(context, task.countOfBytesReceived, task.countOfBytesExpectedToReceive)
+                if task.state != .completed, let token = PendingIPADownload.identifier(task.taskDescription) {
+                    live.insert(token)
+                }
             }
             // Recover interrupted local hand-offs one at a time, without restarting HTTP requests.
             if let onRecover, let directory = try? state.directory() {
@@ -220,7 +221,7 @@ final class BackgroundIPADownloadManager: NSObject {
     func register(_ task: URLSessionDownloadTask, context: IPADownloadContext) throws {
         let ticket = PendingIPADownload(
             in: try state.directory(create: true), context: context.source, request: task.originalRequest?.url,
-            direct: context.direct
+            direct: context.direct, sessionTaskID: task.taskIdentifier
         )
         try ticket.save()
         task.taskDescription = ticket.taskDescription
@@ -395,7 +396,9 @@ private final class DownloadDelegateState: @unchecked Sendable {
             return result
         }
         let failure = result ?? .failure(error ?? URLError(.cannotCreateFile))
-        guard let token = PendingIPADownload.identifier(task.taskDescription) else { return failure }
+        let token = PendingIPADownload.identifier(task.taskDescription)
+            ?? (try? PendingIPADownload.registered(in: directory(), for: task))?.id
+        guard let token else { return failure }
         // A task may deliver didComplete in a different process than didFinishDownloading.
         // Resolve the claim and check for an earlier acknowledgement in one critical section.
         return lock.withLock {

@@ -42,6 +42,7 @@ struct PendingIPADownload: Sendable {
         let schema: Int
         let id: UUID
         let request: Data?
+        let sessionTaskID: Int?
         let direct: DirectFile?
         var origin: DownloadOrigin?
         var publication: FileStamp?
@@ -83,12 +84,12 @@ struct PendingIPADownload: Sendable {
 
     init(
         in directory: URL, id: UUID = UUID(), context: SourceDownloadContext? = nil,
-        request: URL? = nil, direct: DirectIPAContext? = nil
+        request: URL? = nil, direct: DirectIPAContext? = nil, sessionTaskID: Int? = nil
     ) {
         self.directory = directory
         self.id = direct?.id ?? id
         record = Record(
-            schema: 1, id: self.id, request: request.map(DownloadOrigin.identifier),
+            schema: 1, id: self.id, request: request.map(DownloadOrigin.identifier), sessionTaskID: sessionTaskID,
             direct: direct.map { DirectFile(hostname: $0.hostname, filename: IPATransfer.ipaFilename($0.name)) },
             origin: context.map(DownloadOrigin.init), publication: nil
         )
@@ -128,12 +129,28 @@ struct PendingIPADownload: Sendable {
     }
 
     static func registered(in directory: URL, for task: URLSessionDownloadTask) throws -> Self? {
-        guard let id = identifier(task.taskDescription) else { return nil }
-        let ticket = try read(in: directory, id: id)
-        if let request = task.originalRequest?.url, ticket.record.request != DownloadOrigin.identifier(request) {
-            throw URLError(.badServerResponse)
+        if let id = identifier(task.taskDescription) {
+            let ticket = try read(in: directory, id: id)
+            if let request = task.originalRequest?.url, ticket.record.request != DownloadOrigin.identifier(request) {
+                throw URLError(.badServerResponse)
+            }
+            return ticket
         }
-        return ticket
+        // A session-local task number alone is not a durable identity. If the tag
+        // is absent, require both the exact request and one unambiguous ticket.
+        guard task.taskDescription?.isEmpty != false, let url = task.originalRequest?.url else { return nil }
+        let digest = DownloadOrigin.identifier(url)
+        var restored: Self?
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            guard name.hasSuffix(".\(ticketExtension)"), let id = UUID(uuidString: String(name.prefix(36))),
+                  name == "\(id.uuidString).\(ticketExtension)",
+                  let ticket = try? read(in: directory, id: id), !ticket.preparedForPublication,
+                  ticket.record.sessionTaskID == task.taskIdentifier, ticket.record.request == digest else { continue }
+            guard restored == nil else { return nil }
+            restored = ticket
+        }
+        if let restored { task.taskDescription = restored.taskDescription }
+        return restored
     }
 
     /// Enumerate only Signa's private, flat transfer directory. Read metadata, not IPA

@@ -218,6 +218,34 @@ extension SignaAppTests {
     }
 
     @MainActor
+    func testMissingSystemDescriptionRequiresUniqueTaskAndRequestPair() async throws {
+        let fixture = try downloadFixture()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        let (_, original) = fixture.launch()
+        try original.register(task, context: .source(fixture.context))
+        let tag = try XCTUnwrap(task.taskDescription)
+        task.taskDescription = nil
+        let different = session.downloadTask(with: fixture.request)
+        XCTAssertNil(try PendingIPADownload.registered(in: fixture.staging, for: different))
+        let duplicate = PendingIPADownload(
+            in: fixture.staging, context: fixture.context, request: fixture.request, sessionTaskID: task.taskIdentifier
+        )
+        try duplicate.save()
+        XCTAssertNil(try PendingIPADownload.registered(in: fixture.staging, for: task))
+        XCTAssertNil(task.taskDescription)
+        duplicate.discard()
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [task] }.value
+        XCTAssertEqual(task.taskDescription, tag)
+        XCTAssertEqual(model.activeDownloads.keys.first, fixture.context.key)
+        model.cancelSourceDownload(key: fixture.context.key)
+        XCTAssertTrue(model.activeDownloads.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+    }
+
+    @MainActor
     func testProcessExitAfterSystemFileMoveRecoversOnceBeforeFinishingEvents() async throws {
         let fixture = try downloadFixture()
         let session = URLSession(configuration: .ephemeral)
