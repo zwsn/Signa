@@ -68,8 +68,16 @@ public protocol KeychainStoreProtocol: Sendable {
     func saveSecret(_ data: Data, account: String) throws
     /// True only if this write is known to have created a previously absent item.
     func saveSecretReportingInsertion(_ data: Data, account: String) throws -> Bool
+    /// On an existing account, return false without overwriting its value.
+    func insertSecretIfAbsent(_ data: Data, account: String) throws -> Bool
     func loadSecret(account: String) throws -> Data?
     func deleteSecret(account: String) throws
+}
+
+private enum SecretUndo {
+    case unchanged
+    case remove
+    case restore(Data)
 }
 
 public extension KeychainStoreProtocol {
@@ -78,20 +86,51 @@ public extension KeychainStoreProtocol {
         return false // An older store cannot prove ownership, so never delete on its behalf.
     }
 
-    /// Use the existing add/update results, not a second read or a backup of private keys.
-    /// Updates of an existing pair are deliberately not treated as reversible insertions.
+    func insertSecretIfAbsent(_ data: Data, account: String) throws -> Bool {
+        guard try loadSecret(account: account) == nil else { return false }
+        try saveSecret(data, account: account)
+        return true
+    }
+
+    /// The caller serializes writes to this pair. Fresh accounts require no reads
+    /// on the system store. For in-place updates keep prior values only in memory.
     func storeCertificateMaterial(
         fingerprint: String, p12: Data, password: String, writeProfiles: () throws -> Void
     ) throws {
-        let newKey = try saveSecretReportingInsertion(p12, account: "\(fingerprint).p12")
-        var newPassword = false
+        func replace(_ data: Data, account: String) throws -> SecretUndo {
+            if try insertSecretIfAbsent(data, account: account) { return .remove }
+            guard let previous = try loadSecret(account: account) else {
+                throw KeychainStoreError.unhandledStatus(errSecItemNotFound)
+            }
+            guard previous != data else { return .unchanged }
+            try saveSecret(data, account: account)
+            return .restore(previous)
+        }
+        func restore(_ undo: SecretUndo, account: String) -> Bool {
+            do {
+                switch undo {
+                case .unchanged: break
+                case .restore(let data): try saveSecret(data, account: account)
+                case .remove: try deleteSecret(account: account)
+                }
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        let keyAccount = "\(fingerprint).p12"
+        let passwordAccount = "\(fingerprint).password"
+        let previousKey = try replace(p12, account: keyAccount)
+        var previousPassword = SecretUndo.unchanged
         do {
-            newPassword = try saveSecretReportingInsertion(Data(password.utf8), account: "\(fingerprint).password")
+            previousPassword = try replace(Data(password.utf8), account: passwordAccount)
             try writeProfiles()
         } catch {
-            if newKey {
-                if newPassword { try? deleteSecret(account: "\(fingerprint).password") }
-                try? deleteSecret(account: "\(fingerprint).p12")
+            // Attempt both restorations even if one store operation fails.
+            let passwordRestored = restore(previousPassword, account: passwordAccount)
+            guard restore(previousKey, account: keyAccount), passwordRestored else {
+                throw KeychainStoreError.rollbackFailed
             }
             throw error
         }
@@ -102,6 +141,7 @@ public enum KeychainStoreError: LocalizedError, Equatable {
     case unhandledStatus(OSStatus)
     case pkcs12ImportFailed(OSStatus)
     case pkcs12MissingIdentity
+    case rollbackFailed
 
     public var errorDescription: String? {
         switch self {
@@ -111,6 +151,8 @@ public enum KeychainStoreError: LocalizedError, Equatable {
             "Unable to open PKCS#12 certificate (status \(status)). Check the password."
         case .pkcs12MissingIdentity:
             "PKCS#12 file does not contain a valid signing identity."
+        case .rollbackFailed:
+            "Unable to finish restoring certificate material."
         }
     }
 }
@@ -145,14 +187,23 @@ public struct KeychainCertificateStore: KeychainStoreProtocol {
             throw KeychainStoreError.unhandledStatus(updateStatus)
         }
 
-        var addQuery = query
-        for (k, v) in attributes {
-            addQuery[k] = v
+        guard try insertSecretIfAbsent(data, account: account) else {
+            throw KeychainStoreError.unhandledStatus(errSecDuplicateItem)
         }
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw KeychainStoreError.unhandledStatus(addStatus)
-        }
+        return true
+    }
+
+    public func insertSecretIfAbsent(_ data: Data, account: String) throws -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecDuplicateItem { return false }
+        guard status == errSecSuccess else { throw KeychainStoreError.unhandledStatus(status) }
         return true
     }
 
@@ -202,6 +253,14 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         return storage.updateValue(data, forKey: account) == nil
+    }
+
+    public func insertSecretIfAbsent(_ data: Data, account: String) throws -> Bool {
+        lock.withLock {
+            guard storage[account] == nil else { return false }
+            storage[account] = data
+            return true
+        }
     }
 
     public func loadSecret(account: String) throws -> Data? {
