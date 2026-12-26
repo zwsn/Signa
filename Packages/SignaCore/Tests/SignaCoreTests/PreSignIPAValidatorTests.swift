@@ -396,6 +396,24 @@ final class PreSignIPAValidatorTests: XCTestCase {
         }
     }
 
+    func testUnreadableInjectedLibraryIsNotTreatedAsAnInvalidMachO() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let file = root.appendingPathComponent("Unreadable.dylib")
+        let fm = FileManager.default
+        try makeMachO().write(to: file)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        if fm.isReadableFile(atPath: file.path) {
+            // Privileged runners can still open mode-000 files. A dangling link is unreadable there too.
+            try fm.removeItem(at: file)
+            try fm.createSymbolicLink(atPath: file.path, withDestinationPath: "not-installed")
+        }
+        assertThrowsIssue(.invalidInjectedDylib(fileName: file.lastPathComponent, detail: .unreadable)) {
+            try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: [file])
+        }
+    }
+
     func testInjectedLibraryBasenamesMustBeUniqueIgnoringCase() throws {
         let root = try fixtureRoot()
         let app = try makeBundle(at: root, execData: makeMachO())
