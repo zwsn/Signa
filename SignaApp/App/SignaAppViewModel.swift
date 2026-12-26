@@ -212,6 +212,7 @@ public final class SignaAppViewModel {
     private let keychainStore: KeychainStoreProtocol
     private let syncClient: CertSyncProviderClient
     private let stateStore: SignaStateStore?
+    let sourceDataLoader: @MainActor (URL) async throws -> Data
     private var isRestoringState = false
     private var didTriggerLaunchSourceRefresh = false
     private var loopbackServer: LoopbackHTTPServer?
@@ -262,12 +263,14 @@ public final class SignaAppViewModel {
         signingEngine: SignaSigningEngineProtocol?,
         keychainStore: KeychainStoreProtocol,
         syncClient: CertSyncProviderClient = CertSyncProviderClient(),
-        stateStore: SignaStateStore?
+        stateStore: SignaStateStore?,
+        sourceDataLoader: @escaping @MainActor (URL) async throws -> Data = SignaAppViewModel.fetchSourceData
     ) {
         let udidBox = LockedStringBox()
         self.deviceUDIDBox = udidBox
         self.keychainStore = keychainStore
         self.syncClient = syncClient
+        self.sourceDataLoader = sourceDataLoader
         self.signingEngine = signingEngine ?? SignaSigningEngine(
             keychainStore: keychainStore,
             deviceUDIDProvider: { udidBox.get() }

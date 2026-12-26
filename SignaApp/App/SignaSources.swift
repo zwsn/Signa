@@ -82,11 +82,11 @@ extension SignaAppViewModel {
 
     public func previewSourceFeed(from rawURL: String) async throws -> ParsedSourceFeed {
         let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
-        let data = try await fetchSourceData(from: url)
+        let data = try await sourceDataLoader(url)
         return try UniversalSourceParser.parse(data: data, sourceURL: url)
     }
 
-    private func fetchSourceData(from url: URL) async throws -> Data {
+    static func fetchSourceData(from url: URL) async throws -> Data {
         let delegate = SignaHTTPSOnlyRedirectDelegate()
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -154,7 +154,7 @@ extension SignaAppViewModel {
     private func performPendingSourceAdd(id: UUID, url: URL) async {
         guard pendingSourceAdds.contains(where: { $0.id == id }) else { return }
         do {
-            let data = try await fetchSourceData(from: url)
+            let data = try await sourceDataLoader(url)
             try finishPendingSourceAdd(id: id, data: data)
         } catch {
             guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
