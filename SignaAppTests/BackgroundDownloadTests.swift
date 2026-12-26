@@ -1,5 +1,6 @@
 import Foundation
 import SignaCore
+import SignaEngine
 import XCTest
 
 extension SignaAppTests {
@@ -142,6 +143,46 @@ extension SignaAppTests {
         manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
         await drainMainQueue()
         XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor
+    func testRestoredIPAIsInspectedAndIndexedBeforeReportingCompletion() async throws {
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents"))
+        let keys = InMemoryKeychainStore()
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        let manager = BackgroundIPADownloadManager(stagingRoot: try temporaryDirectory())
+        model.wireBackgroundDownloadCallbacks(manager)
+        model.sources = [try subscription("stable")]
+        let entry = try XCTUnwrap(model.sources[0].feed?.apps.first)
+        let archive = root.appendingPathComponent("fixture")
+        let app = archive.appendingPathComponent("Payload/Demo.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": entry.bundleIdentifier, "CFBundleShortVersionString": "1.0"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+            .write(to: app.appendingPathComponent("Info.plist"))
+        let location = root.appendingPathComponent("incoming")
+        try FastIPAArchive.archive(directory: archive, to: location)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: try XCTUnwrap(entry.versions.last?.downloadURL))
+        task.taskDescription = SourceDownloadContext(entry: entry, version: "1").taskDescription
+        let finished = expectation(description: "saved before system callback")
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) { finished.fulfill() }
+        manager.urlSession(session, downloadTask: task, didFinishDownloadingTo: location)
+        manager.urlSession(session, task: task, didCompleteWithError: nil)
+        manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertNil(model.lastBannerError)
+        let item = try XCTUnwrap(store.load(keychainStore: keys)?.apps.first)
+        XCTAssertEqual(item.sourceURL, entry.sourceURL)
+        XCTAssertEqual(item.sourceVersion, "1")
+        XCTAssertEqual(item.version, "1.0")
+        XCTAssertTrue(item.ipaURL.path.hasPrefix(store.documentsDirectory.path + "/Library/"))
+        XCTAssertEqual(model.libraryMatch(for: entry), .updateAvailable(existing: item))
+        model.removeApp(id: item.id)
+        model.flushPersistence()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.ipaURL.deletingLastPathComponent().path))
     }
 
     @MainActor

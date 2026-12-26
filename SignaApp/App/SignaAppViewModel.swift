@@ -1549,7 +1549,7 @@ public final class SignaAppViewModel {
             }
         }
 
-        let libraryDir = try managedLibraryDirectory()
+        let libraryDir = try ManagedIPAStorage(store: stateStore).library
         let entryDir = libraryDir.appendingPathComponent(entryID.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
         let destURL = entryDir.appendingPathComponent(finalFilename)
@@ -1712,15 +1712,15 @@ public final class SignaAppViewModel {
 
     public func removeApp(id: UUID) {
         guard let idx = apps.firstIndex(where: { $0.id == id }) else { return }
-        let removed = apps.remove(at: idx)
-        stateStore?.deleteIcon(for: removed.id)
-        let libraryRoots = [try? managedLibraryDirectory(), Self.legacyLibraryDirectory()].compactMap { $0 }
-        let signedRoots = [try? managedSignedDirectory(), Self.legacySignedDirectory()].compactMap { $0 }
-        if libraryRoots.contains(where: { removed.ipaURL.path.hasPrefix($0.path) }) {
-            try? FileManager.default.removeItem(at: removed.ipaURL.deletingLastPathComponent())
-        } else if signedRoots.contains(where: { removed.ipaURL.path.hasPrefix($0.path) }) {
-            try? FileManager.default.removeItem(at: removed.ipaURL)
+        lastBannerError = nil
+        do {
+            try ManagedIPAStorage(store: stateStore).removeFile(for: apps[idx])
+        } catch {
+            lastBannerError = error.localizedDescription
+            return
         }
+        apps.remove(at: idx)
+        stateStore?.deleteIcon(for: id)
         refreshStorageUsage()
     }
 
@@ -1729,31 +1729,25 @@ public final class SignaAppViewModel {
         let generation = storageRefreshGeneration
         let activeJobID = activeSigningJob?.jobID
         let includeStalePicks = activeSigningJob == nil && activeIPAImport == nil
-        let libDir = try? managedLibraryDirectory()
-        let legacyLibDir = Self.legacyLibraryDirectory()
-        let signedDir = try? managedSignedDirectory()
-        let legacySignedDir = Self.legacySignedDirectory()
+        guard let storage = try? ManagedIPAStorage(store: stateStore) else { return }
         let cacheDir = managedCacheDirectory()
-        let downloadsDir = try? BackgroundIPADownloadManager.stagingDirectory()
 
         Task.detached(priority: .utility) { [weak self] in
-            let libBytes = (libDir.map(Self.directorySizeBytes(at:)) ?? 0)
-                + (legacyLibDir.map(Self.directorySizeBytes(at:)) ?? 0)
-            let signedBytes = (signedDir.map(Self.directorySizeBytes(at:)) ?? 0)
-                + (legacySignedDir.map(Self.directorySizeBytes(at:)) ?? 0)
+            let libBytes = Self.directorySizeBytes(at: storage.library) + Self.directorySizeBytes(at: storage.legacyLibrary)
+            let signedBytes = Self.directorySizeBytes(at: storage.signed) + Self.directorySizeBytes(at: storage.legacySigned)
+            let downloadsBytes = Self.directorySizeBytes(at: storage.downloads)
+            #if canImport(UIKit)
             let tmpCache = Self.directorySizeBytes(at: cacheDir)
             let staleWork = Self.orphanedWorkDirectoriesSizeBytes(
                 skippingJobID: activeJobID,
                 includeStalePicks: includeStalePicks
             )
             let urlCacheBytes = Int64(URLCache.shared.currentDiskUsage)
-            let downloadsBytes = downloadsDir.map(Self.directorySizeBytes(at:)) ?? 0
-            #if canImport(UIKit)
             let imageBytes = await SignaImageCache.shared.diskCacheSizeBytes()
-            #else
-            let imageBytes: Int64 = 0
-            #endif
             let totalTemp = tmpCache + staleWork + urlCacheBytes + downloadsBytes + imageBytes
+            #else
+            let totalTemp = downloadsBytes
+            #endif
             let breakdown = StorageUsageBreakdown(
                 libraryBytes: libBytes,
                 signedBytes: signedBytes,
@@ -1798,30 +1792,6 @@ public final class SignaAppViewModel {
         #else
         refreshStorageUsage()
         #endif
-    }
-
-    private func managedLibraryDirectory() throws -> URL {
-        let docs = try FileManager.default.url(
-            for: .documentDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let dir = docs.appendingPathComponent("Library", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func managedSignedDirectory() throws -> URL {
-        let docs = try FileManager.default.url(
-            for: .documentDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let dir = docs.appendingPathComponent("Signed", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
     }
 
     nonisolated private static func legacyLibraryDirectory() -> URL? {
