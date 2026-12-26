@@ -62,6 +62,34 @@ struct SourceDownloadContext: Sendable {
     }
 }
 
+struct DirectIPAContext: Sendable {
+    let id: UUID
+    let name: String
+    let hostname: String
+}
+
+enum IPADownloadContext: Sendable {
+    case source(SourceDownloadContext)
+    case direct(DirectIPAContext)
+
+    // The existing Apps import card represents one user-initiated import at a time.
+    static let directKey = "signa:direct-import"
+    var key: String {
+        switch self {
+        case .source(let source): source.key
+        case .direct: Self.directKey
+        }
+    }
+    var source: SourceDownloadContext? {
+        if case .source(let source) = self { return source }
+        return nil
+    }
+    var direct: DirectIPAContext? {
+        if case .direct(let direct) = self { return direct }
+        return nil
+    }
+}
+
 /// All task registrations, app callbacks and system completion handlers are MainActor-only.
 /// Delegate methods run on URLSession's private serial queue and enqueue terminal events in order.
 @MainActor
@@ -70,11 +98,12 @@ final class BackgroundIPADownloadManager: NSObject {
     static let identifier = "\(Bundle.main.bundleIdentifier ?? "com.signa.app").ipa-downloads"
 
     private enum Registration {
-        case active(SourceDownloadContext?)
+        case active(IPADownloadContext?)
         case cancelled
     }
     private var registrations: [Int: Registration] = [:]
     private var tasks: [String: URLSessionDownloadTask] = [:]
+    private var directHandoff: Task<Void, Never>?
     private var completionHandler: (() -> Void)?
     private var finishedEvents = false
     // Non-nil only during the one launch-time URLSession snapshot. Delegate callbacks
@@ -86,9 +115,9 @@ final class BackgroundIPADownloadManager: NSObject {
     var onRestore: ((String, URL) -> SourceDownloadContext?)?
     var onRestoreOrigin: ((DownloadOrigin) -> SourceDownloadContext?)?
     var onRecover: ((PendingIPADownload) async -> Void)?
-    var onProgress: ((SourceDownloadContext, Int64, Int64) -> Void)?
-    var onComplete: ((SourceDownloadContext?, PendingIPADownload) async -> Void)?
-    var onFailure: ((SourceDownloadContext?, Error) -> Void)?
+    var onProgress: ((IPADownloadContext, Int64, Int64) -> Void)?
+    var onComplete: ((IPADownloadContext?, PendingIPADownload) async -> Void)?
+    var onFailure: ((IPADownloadContext?, Error) -> Void)?
     var onFinishEvents: ((@escaping () -> Void) -> Void)?
 
     init(stagingRoot: URL? = nil) {
@@ -104,9 +133,14 @@ final class BackgroundIPADownloadManager: NSObject {
         config.sessionSendsLaunchEvents = true
         config.waitsForConnectivity = true
         config.httpMaximumConnectionsPerHost = 4
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        attach(URLSession(configuration: config, delegate: self, delegateQueue: nil))
+    }
+
+    @discardableResult
+    func attach(_ session: URLSession) -> Task<Void, Never> {
+        precondition(backgroundSession == nil)
         backgroundSession = session
-        reconnect { await session.allTasks }
+        return reconnect { await session.allTasks }
     }
 
     @discardableResult
@@ -163,12 +197,13 @@ final class BackgroundIPADownloadManager: NSObject {
         }
     }
 
-    func startDownload(context: SourceDownloadContext, from url: URL) throws -> Bool {
+    func startDownload(context: IPADownloadContext, from url: URL) throws -> Bool {
         guard tasks[context.key] == nil else { return false }
         let verified = try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
         guard let backgroundSession else { throw URLError(.backgroundSessionWasDisconnected) }
         var request = URLRequest(url: verified)
-        request.timeoutInterval = 300
+        request.timeoutInterval = context.direct == nil ? 300 : 180
+        if context.direct != nil { request.httpShouldHandleCookies = false }
         let task = backgroundSession.downloadTask(with: request)
         do {
             try register(task, context: context)
@@ -182,9 +217,10 @@ final class BackgroundIPADownloadManager: NSObject {
     }
 
     /// The request is still suspended. Failure to journal must not start an untracked transfer.
-    func register(_ task: URLSessionDownloadTask, context: SourceDownloadContext) throws {
+    func register(_ task: URLSessionDownloadTask, context: IPADownloadContext) throws {
         let ticket = PendingIPADownload(
-            in: try state.directory(create: true), context: context, request: task.originalRequest?.url
+            in: try state.directory(create: true), context: context.source, request: task.originalRequest?.url,
+            direct: context.direct
         )
         try ticket.save()
         task.taskDescription = ticket.taskDescription
@@ -194,6 +230,11 @@ final class BackgroundIPADownloadManager: NSObject {
 
     func cancelDownload(key: String) {
         guard let task = tasks.removeValue(forKey: key) else { return }
+        if key == IPADownloadContext.directKey, let handoff = directHandoff {
+            directHandoff = nil
+            handoff.cancel()
+            return
+        }
         state.discard(task)
         if registrations[task.taskIdentifier] != nil {
             registrations[task.taskIdentifier] = .cancelled
@@ -205,12 +246,15 @@ final class BackgroundIPADownloadManager: NSObject {
         let id = task.taskIdentifier
         if let known = registrations[id] { return known }
         // The startup snapshot and the first delegate callback may arrive in either order.
-        var context: SourceDownloadContext?
-        if let transfer = try? PendingIPADownload.registered(in: state.directory(), for: task),
-           let origin = transfer.origin {
-            context = onRestoreOrigin?(origin)
+        var context: IPADownloadContext?
+        if let transfer = try? PendingIPADownload.registered(in: state.directory(), for: task) {
+            if let direct = transfer.directContext(for: task) {
+                context = .direct(direct)
+            } else if let origin = transfer.origin, let source = onRestoreOrigin?(origin) {
+                context = .source(source)
+            }
         } else if let description = task.taskDescription, let url = task.originalRequest?.url {
-            context = onRestore?(description, url)
+            context = onRestore?(description, url).map(IPADownloadContext.source)
         }
         if let context {
             guard tasks[context.key] == nil else {
@@ -254,10 +298,11 @@ final class BackgroundIPADownloadManager: NSObject {
             if let context { tasks.removeValue(forKey: context.key) }
             onFailure?(context, error)
         case .success(let pending):
-            Task { @MainActor in
+            let handoff = Task { @MainActor in
                 defer {
                     if let context, tasks[context.key]?.taskIdentifier == task.taskIdentifier {
                         tasks.removeValue(forKey: context.key)
+                        if context.direct != nil { directHandoff = nil }
                     }
                     state.release(pending)
                     finishEventsIfReady()
@@ -268,6 +313,7 @@ final class BackgroundIPADownloadManager: NSObject {
                 }
                 await onComplete?(context, pending)
             }
+            if context?.direct != nil { directHandoff = handoff }
         }
     }
 }

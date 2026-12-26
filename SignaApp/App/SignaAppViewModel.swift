@@ -115,6 +115,7 @@ public final class SignaAppViewModel {
     private var activeImportTask: Task<Void, Never>?
     private var activeImportRunToken: UUID?
     private var activeImportCleanupDirectory: URL?
+    @ObservationIgnored private weak var backgroundDownloads: BackgroundIPADownloadManager?
     public var isImportingIPA: Bool {
         activeIPAImport != nil
     }
@@ -332,6 +333,7 @@ public final class SignaAppViewModel {
     }
 
     func wireBackgroundDownloadCallbacks(_ manager: BackgroundIPADownloadManager) {
+        backgroundDownloads = manager
         manager.onRestore = { [weak self] description, originalURL in
             guard let self else { return nil }
             return SourceDownloadContext.restore(description: description, originalURL: originalURL, sources: self.sources)
@@ -352,8 +354,13 @@ public final class SignaAppViewModel {
                     .error("Could not recover a pending IPA download.")
             }
         }
-        manager.onProgress = { [weak self] context, bytesWritten, totalExpected in
+        manager.onProgress = { [weak self] owner, bytesWritten, totalExpected in
             guard let self else { return }
+            if let direct = owner.direct {
+                self.updateDirectImport(direct, written: bytesWritten, expected: totalExpected)
+                return
+            }
+            guard let context = owner.source else { return }
             var state = self.activeDownloads[context.key] ?? context.initialState
             state.bytesWritten = bytesWritten
             state.totalBytesExpected = totalExpected
@@ -361,8 +368,13 @@ public final class SignaAppViewModel {
             self.activeDownloads[context.key] = state
             self.syncLiveActivity()
         }
-        manager.onComplete = { [weak self] context, transfer in
+        manager.onComplete = { [weak self] owner, transfer in
             guard let self else { return }
+            if let direct = owner?.direct {
+                await self.finishDirectImport(direct, transfer: transfer)
+                return
+            }
+            let context = owner?.source
             if let context {
                 self.activeDownloads.removeValue(forKey: context.key)
                 self.downloadErrors.removeValue(forKey: context.key)
@@ -376,8 +388,16 @@ public final class SignaAppViewModel {
                 self.failSourceDownload(context, error: error)
             }
         }
-        manager.onFailure = { [weak self] context, error in
-            self?.failSourceDownload(context, error: error)
+        manager.onFailure = { [weak self] owner, error in
+            guard let self else { return }
+            if let direct = owner?.direct {
+                guard self.activeImportRunToken == nil || self.activeImportRunToken == direct.id else { return }
+                self.activeImportRunToken = nil
+                self.activeIPAImport = nil
+                self.recordIPAImportFailure(error, local: false)
+            } else {
+                self.failSourceDownload(owner?.source, error: error)
+            }
         }
         manager.onFinishEvents = { [weak self] completion in
             guard let store = self?.stateStore else { completion(); return }
@@ -628,7 +648,7 @@ public final class SignaAppViewModel {
         let context = SourceDownloadContext(entry: entry, version: selectedVersion?.version ?? entry.version)
         let url = selectedVersion?.downloadURL ?? entry.downloadURL
         do {
-            guard try BackgroundIPADownloadManager.shared.startDownload(context: context, from: url) else { return }
+            guard try (backgroundDownloads ?? .shared).startDownload(context: .source(context), from: url) else { return }
             downloadErrors.removeValue(forKey: context.key)
             var state = context.initialState
             state.totalBytesExpected = selectedVersion?.sizeBytes ?? entry.sizeBytes ?? -1
@@ -641,7 +661,7 @@ public final class SignaAppViewModel {
     }
 
     public func cancelSourceDownload(key: String) {
-        BackgroundIPADownloadManager.shared.cancelDownload(key: key)
+        (backgroundDownloads ?? .shared).cancelDownload(key: key)
         activeDownloads.removeValue(forKey: key)
         syncLiveActivity()
         SignaHaptics.downloadCancelled()
@@ -1267,7 +1287,7 @@ public final class SignaAppViewModel {
         moveStagedFile: Bool = false,
         cleanupDirectory: URL? = nil
     ) {
-        activeImportTask?.cancel()
+        cancelImportWork()
         activeImportCleanupDirectory = cleanupDirectory
         let runToken = UUID()
         activeImportRunToken = runToken
@@ -1277,6 +1297,21 @@ public final class SignaAppViewModel {
         lastBannerError = nil
         lastIPAImportFailure = nil
         SignaHaptics.downloadStarted()
+        if !url.isFileURL, let backgroundDownloads, cleanupDirectory == nil {
+            let name = url.lastPathComponent.isEmpty ? "app.ipa" : url.lastPathComponent
+            let direct = DirectIPAContext(id: runToken, name: name, hostname: url.host ?? "")
+            do {
+                guard try backgroundDownloads.startDownload(context: .direct(direct), from: url) else {
+                    throw URLError(.cannotCreateFile)
+                }
+                updateDirectImport(direct, written: 0, expected: -1)
+            } catch {
+                activeImportRunToken = nil
+                activeIPAImport = nil
+                recordIPAImportFailure(error, local: false)
+            }
+            return
+        }
         activeImportTask = Task { @MainActor [weak self] in
             defer {
                 if let cleanupDirectory,
@@ -1297,25 +1332,71 @@ public final class SignaAppViewModel {
                 SignaHaptics.downloadCompleted()
             } catch {
                 guard self.activeImportRunToken == runToken, !Task.isCancelled, !(error is CancellationError) else { return }
-                switch error {
-                case is IPAInspectorError:
-                    self.lastIPAImportFailure = .invalidIPA
-                    self.lastBannerError = IPAInspectorError.invalidZipArchive.errorDescription
-                case is URLError, is SignaNetworkError, is SourceParserError:
-                    self.lastIPAImportFailure = .downloadFailed
-                    self.lastBannerError = "Couldn’t download this IPA. Check the HTTPS URL and try again."
-                default:
-                    self.lastIPAImportFailure = url.isFileURL ? .fileImportFailed : .downloadFailed
-                    self.lastBannerError = error.localizedDescription
-                }
-                SignaHaptics.downloadFailed()
+                self.recordIPAImportFailure(error, local: url.isFileURL)
             }
         }
     }
 
-    public func cancelActiveIPAImport() {
+    private func updateDirectImport(_ direct: DirectIPAContext, written: Int64, expected: Int64) {
+        guard activeImportRunToken == nil || activeImportRunToken == direct.id else { return }
+        activeImportRunToken = direct.id
+        activeIPAImport = IPAImportProgress(
+            id: direct.id, fileName: direct.name, stage: .transferring,
+            bytesCompleted: written, totalBytesExpected: expected
+        )
+    }
+
+    private func finishDirectImport(_ direct: DirectIPAContext, transfer: PendingIPADownload) async {
+        guard !Task.isCancelled else { transfer.discard(); return }
+        // A restored transfer may reach its terminal event before the first progress event.
+        // Never replace a newer local file import with the old transfer's card.
+        if activeImportRunToken == nil || activeImportRunToken == direct.id {
+            activeImportRunToken = direct.id
+            activeIPAImport = IPAImportProgress(id: direct.id, fileName: direct.name, stage: .inspecting)
+        }
+        defer {
+            if activeImportRunToken == direct.id {
+                activeImportRunToken = nil
+                activeIPAImport = nil
+            }
+        }
+        do {
+            _ = try await indexBackgroundIPA(transfer, context: nil)
+            if activeImportRunToken == direct.id, !Task.isCancelled { SignaHaptics.downloadCompleted() }
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                if FileManager.default.fileExists(atPath: transfer.stagedURL.path) { transfer.discard() }
+                return
+            }
+            guard activeImportRunToken == direct.id else { return }
+            recordIPAImportFailure(error, local: false)
+        }
+    }
+
+    private func recordIPAImportFailure(_ error: Error, local: Bool) {
+        guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+        switch error {
+        case is IPAInspectorError:
+            lastIPAImportFailure = .invalidIPA
+            lastBannerError = IPAInspectorError.invalidZipArchive.errorDescription
+        case is URLError, is SignaNetworkError, is SourceParserError:
+            lastIPAImportFailure = .downloadFailed
+            lastBannerError = "Couldn’t download this IPA. Check the HTTPS URL and try again."
+        default:
+            lastIPAImportFailure = local ? .fileImportFailed : .downloadFailed
+            lastBannerError = error.localizedDescription
+        }
+        SignaHaptics.downloadFailed()
+    }
+
+    private func cancelImportWork() {
         activeImportTask?.cancel()
         activeImportTask = nil
+        backgroundDownloads?.cancelDownload(key: IPADownloadContext.directKey)
+    }
+
+    public func cancelActiveIPAImport() {
+        cancelImportWork()
         activeImportRunToken = nil
         // The task owns its staging directory until any coordinated read has unwound.
         activeImportCleanupDirectory = nil
@@ -1333,10 +1414,7 @@ public final class SignaAppViewModel {
         try Task.checkCancellation()
         let entryID = UUID()
         let rawFilename = url.lastPathComponent.isEmpty ? "app.ipa" : url.lastPathComponent
-        let sanitizedFilename = IPATransfer.sanitizeFilename(rawFilename)
-        let finalFilename = sanitizedFilename.lowercased().hasSuffix(".ipa")
-            ? sanitizedFilename
-            : "\(sanitizedFilename).ipa"
+        let finalFilename = IPATransfer.ipaFilename(rawFilename)
 
         lastBannerError = nil
         if showImportCard {

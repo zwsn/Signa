@@ -42,8 +42,14 @@ struct PendingIPADownload: Sendable {
         let schema: Int
         let id: UUID
         let request: Data?
+        let direct: DirectFile?
         var origin: DownloadOrigin?
         var publication: FileStamp?
+    }
+
+    private struct DirectFile: Codable, Sendable {
+        let hostname: String
+        let filename: String
     }
 
     /// A rename preserves the file identity; a different file at the same path is not evidence
@@ -69,16 +75,29 @@ struct PendingIPADownload: Sendable {
     var stagedURL: URL { directory.appendingPathComponent("\(id.uuidString).ipa") }
     var ticketURL: URL { directory.appendingPathComponent("\(id.uuidString).\(Self.ticketExtension)") }
     var taskDescription: String { Self.prefix + id.uuidString }
-    var relativePath: String { "Library/\(id.uuidString)/\(id.uuidString).ipa" }
+    var relativePath: String {
+        let filename = record.direct?.filename ?? "\(id.uuidString).ipa"
+        return "Library/\(id.uuidString)/\(filename)"
+    }
     var preparedForPublication: Bool { record.publication != nil }
 
-    init(in directory: URL, id: UUID = UUID(), context: SourceDownloadContext? = nil, request: URL? = nil) {
+    init(
+        in directory: URL, id: UUID = UUID(), context: SourceDownloadContext? = nil,
+        request: URL? = nil, direct: DirectIPAContext? = nil
+    ) {
         self.directory = directory
-        self.id = id
+        self.id = direct?.id ?? id
         record = Record(
-            schema: 1, id: id, request: request.map(DownloadOrigin.identifier),
+            schema: 1, id: self.id, request: request.map(DownloadOrigin.identifier),
+            direct: direct.map { DirectFile(hostname: $0.hostname, filename: IPATransfer.ipaFilename($0.name)) },
             origin: context.map(DownloadOrigin.init), publication: nil
         )
+    }
+
+    func directContext(for task: URLSessionDownloadTask) -> DirectIPAContext? {
+        guard let direct = record.direct else { return nil }
+        let raw = task.originalRequest?.url?.lastPathComponent ?? ""
+        return DirectIPAContext(id: id, name: raw.isEmpty ? direct.filename : raw, hostname: direct.hostname)
     }
 
     static func identifier(_ description: String?) -> UUID? {
@@ -100,6 +119,11 @@ struct PendingIPADownload: Sendable {
         guard stamp.size <= 64 * 1024 else { throw CocoaError(.fileReadCorruptFile) }
         ticket.record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: ticket.ticketURL))
         guard ticket.record.id == id, ticket.record.schema == 1 else { throw CocoaError(.fileReadCorruptFile) }
+        if let direct = ticket.record.direct {
+            guard ticket.origin == nil, direct.filename == IPATransfer.ipaFilename(direct.filename) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
         return ticket
     }
 
@@ -198,13 +222,14 @@ struct PendingIPADownload: Sendable {
             ticket.record.publication = stamp
             if let context { ticket.record.origin = DownloadOrigin(context) }
             try ticket.save()
+            try Task.checkCancellation()
             try publish(in: storage.library, filename: destination.lastPathComponent)
         }
         return ImportedAppItem(
             id: id, displayName: metadata.displayName, bundleIdentifier: metadata.bundleIdentifier,
             version: metadata.version.isEmpty ? (context?.version ?? metadata.version) : metadata.version,
             fileSizeBytes: metadata.fileSizeBytes, ipaURL: destination, iconPNGData: metadata.iconPNGData,
-            extensions: metadata.extensions, isSigned: false, sourceHostname: context?.hostname,
+            extensions: metadata.extensions, isSigned: false, sourceHostname: context?.hostname ?? record.direct?.hostname,
             sourceURL: context?.sourceURL, sourceVersion: context?.version
         )
     }

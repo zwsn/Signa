@@ -3,10 +3,12 @@ import SignaCore
 
 /// Stateless file and network operations; the importing task owns cancellation and cleanup.
 enum IPATransfer {
-    static func sanitizeFilename(_ raw: String) -> String {
+    static func ipaFilename(_ raw: String) -> String {
         let cleaned = raw.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
         let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return trimmed.isEmpty ? "app.ipa" : trimmed
+        guard !trimmed.isEmpty else { return "app.ipa" }
+        let name = trimmed.lowercased().hasSuffix(".ipa") ? trimmed : "\(trimmed).ipa"
+        return name.utf8.count <= 255 ? name : "app.ipa"
     }
 
     // Nonisolated async work runs off the main actor in the importing task itself,

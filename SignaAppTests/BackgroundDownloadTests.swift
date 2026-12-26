@@ -65,7 +65,7 @@ extension SignaAppTests {
         var resume: CheckedContinuation<Void, Never>?
         var completionCount = 0
         manager.onComplete = { context, file in
-            XCTAssertEqual(context?.sourceURL, entry.sourceURL)
+            XCTAssertEqual(context?.source?.sourceURL, entry.sourceURL)
             await withCheckedContinuation { continuation in
                 resume = continuation
                 importing.fulfill()
@@ -78,7 +78,7 @@ extension SignaAppTests {
             }
             model.apps = [ImportedAppItem(
                 displayName: entry.name, bundleIdentifier: entry.bundleIdentifier, version: entry.version,
-                fileSizeBytes: 3, ipaURL: saved, sourceURL: context?.sourceURL
+                fileSizeBytes: 3, ipaURL: saved, sourceURL: context?.source?.sourceURL
             )]
         }
         manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) {
@@ -227,7 +227,7 @@ extension SignaAppTests {
         XCTAssertNil(recovered.fractionCompleted)
         XCTAssertNotNil(model.activeDownload(for: entry, version: "1"))
         XCTAssertEqual(first.state, .suspended, "Restoration must not start a replacement transfer")
-        XCTAssertFalse(try manager.startDownload(context: SourceDownloadContext(entry: entry, version: "2"), from: entry.downloadURL))
+        XCTAssertFalse(try manager.startDownload(context: .source(SourceDownloadContext(entry: entry, version: "2")), from: entry.downloadURL))
         manager.cancelDownload(key: recovered.key)
         XCTAssertNotEqual(first.state, .suspended)
         XCTAssertEqual(second.state, .suspended)
