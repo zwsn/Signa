@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import os
 import SignaCore
 import SignaEngine
 import SignaInstall
@@ -236,28 +237,57 @@ public final class SignaAppViewModel {
         let version: String
     }
 
-    public init(
+    public convenience init(
         signingEngine: SignaSigningEngineProtocol? = nil,
         keychainStore: KeychainStoreProtocol = KeychainCertificateStore(),
         syncClient: CertSyncProviderClient = CertSyncProviderClient(),
         enablePersistence: Bool? = nil
     ) {
-        let udidBox = LockedStringBox()
         let shouldPersist = enablePersistence ?? (signingEngine == nil)
+        if shouldPersist {
+            Self.prepareSharedDocumentsDirectoriesAndMigrateLegacy()
+        }
+        self.init(
+            signingEngine: signingEngine,
+            keychainStore: keychainStore,
+            syncClient: syncClient,
+            stateStore: shouldPersist ? SignaStateStore() : nil
+        )
+        if shouldPersist {
+            if stateStore != nil { seedOfficialSourceIfNeeded() }
+            wireBackgroundDownloadCallbacks()
+            refreshStorageUsage()
+        }
+    }
+
+    init(
+        signingEngine: SignaSigningEngineProtocol?,
+        keychainStore: KeychainStoreProtocol,
+        syncClient: CertSyncProviderClient = CertSyncProviderClient(),
+        stateStore: SignaStateStore?
+    ) {
+        let udidBox = LockedStringBox()
         self.deviceUDIDBox = udidBox
         self.keychainStore = keychainStore
         self.syncClient = syncClient
-        self.stateStore = shouldPersist ? SignaStateStore() : nil
         self.signingEngine = signingEngine ?? SignaSigningEngine(
             keychainStore: keychainStore,
             deviceUDIDProvider: { udidBox.get() }
         )
 
-        if shouldPersist {
-            Self.prepareSharedDocumentsDirectoriesAndMigrateLegacy()
+        let loaded: SignaStateStore.LoadedState?
+        do {
+            loaded = try stateStore?.load(keychainStore: keychainStore)
+            self.stateStore = stateStore
+        } catch {
+            // Never let a seed, didSet or background flush replace an unreadable snapshot.
+            self.stateStore = nil
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.signa.app", category: "StateStore")
+                .error("State restore failed. Writes disabled until next launch.")
+            return
         }
 
-        if let loaded = self.stateStore?.load(keychainStore: keychainStore) {
+        if let loaded {
             isRestoringState = true
             defer { isRestoringState = false }
             customManifestWorkerURLString = loaded.customManifestWorkerURLString
@@ -274,12 +304,6 @@ public final class SignaAppViewModel {
             selectedProfileUUID = loaded.selectedProfileUUID
             apps = loaded.apps
             sources = loaded.sources
-        }
-
-        if shouldPersist {
-            seedOfficialSourceIfNeeded()
-            wireBackgroundDownloadCallbacks()
-            refreshStorageUsage()
         }
     }
 

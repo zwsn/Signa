@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SignaCore
 
 /// Sandbox-safe local persistence storing metadata relative to `Application Support/Signa/`.
@@ -6,6 +7,8 @@ import SignaCore
 /// Never writes absolute sandbox container paths and never stores `.p12` bytes or passwords.
 /// All encoding and disk writes execute off the main thread on a serial debounced queue.
 final class SignaStateStore: @unchecked Sendable {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.signa.app", category: "StateStore")
+    enum LoadError: Error { case unsupportedSchema }
     let baseDirectory: URL
     let documentsDirectory: URL
     private let ioQueue = DispatchQueue(label: "org.signa.state-store", qos: .utility)
@@ -74,13 +77,19 @@ final class SignaStateStore: @unchecked Sendable {
         let sources: [SubscribedSource]
     }
 
-    func load(keychainStore: KeychainStoreProtocol) -> LoadedState? {
-        guard let data = try? Data(contentsOf: stateFileURL) else { return nil }
+    /// Only a genuinely missing file permits first-launch initialization.
+    func load(keychainStore: KeychainStoreProtocol) throws -> LoadedState? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: stateFileURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let persisted = try? decoder.decode(PersistedState.self, from: data),
-              persisted.schemaVersion == 1 || persisted.schemaVersion == 2 else {
-            return nil
+        let persisted = try decoder.decode(PersistedState.self, from: data)
+        guard persisted.schemaVersion == 1 || persisted.schemaVersion == 2 else {
+            throw LoadError.unsupportedSchema
         }
 
         let fm = FileManager.default
@@ -112,9 +121,12 @@ final class SignaStateStore: @unchecked Sendable {
 
         let restoredIdentities: [CertificateIdentity] = persisted.identities.compactMap { record in
             guard ProvisioningProfile.isSafeStorageUUID(record.sha256Fingerprint) else { return nil }
-            guard let existing = try? keychainStore.loadSecret(account: "\(record.sha256Fingerprint).p12"),
-                  !existing.isEmpty else {
-                return nil
+            do {
+                guard let existing = try keychainStore.loadSecret(account: "\(record.sha256Fingerprint).p12"),
+                      !existing.isEmpty else { return nil }
+            } catch {
+                // Unavailable is not absent. Keep the metadata; signing still requires a successful Keychain read.
+                Self.logger.error("Keychain unavailable during restore; retaining certificate metadata.")
             }
             let certDir = profilesDirectory.appendingPathComponent(record.sha256Fingerprint, isDirectory: true)
             let parsedProfiles: [ProvisioningProfile] = record.profileUUIDs.compactMap { uuid in
@@ -325,8 +337,12 @@ final class SignaStateStore: @unchecked Sendable {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        guard let encoded = try? encoder.encode(payload) else { return }
-        try? encoded.write(to: stateFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        do {
+            let encoded = try encoder.encode(payload)
+            try encoded.write(to: stateFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            Self.logger.error("Could not save app state; preserving the previous snapshot.")
+        }
     }
 
     private func relativePath(for url: URL) -> String? {

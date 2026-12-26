@@ -47,6 +47,57 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyMissingStateAllowsFirstLaunchWrites() throws {
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let url = root.appendingPathComponent("state-v1.json")
+        let keys = InMemoryKeychainStore()
+        XCTAssertNil(try store.load(keychainStore: keys))
+        let first = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        first.completeOnboarding()
+        first.flushPersistence()
+        XCTAssertTrue(try XCTUnwrap(store.load(keychainStore: keys)).hasCompletedOnboarding)
+
+        let initial = try Data(contentsOf: url)
+        var future = try XCTUnwrap(JSONSerialization.jsonObject(with: initial) as? [String: Any])
+        future["schemaVersion"] = 999
+        for bytes in [Data("{".utf8), try JSONSerialization.data(withJSONObject: future)] {
+            try bytes.write(to: url)
+            XCTAssertThrowsError(try store.load(keychainStore: keys))
+            let blocked = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+            blocked.completeOnboarding()
+            blocked.languagePreference = .english
+            blocked.flushPersistence()
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.load(keychainStore: keys))
+    }
+
+    func testTemporaryKeychainFailureDoesNotEraseCertificateMetadata() throws {
+        struct UnavailableStore: KeychainStoreProtocol {
+            func loadSecret(account: String) throws -> Data? { throw CocoaError(.fileReadNoPermission) }
+            func saveSecret(_ data: Data, account: String) throws { XCTFail("Unexpected write") }
+            func deleteSecret(account: String) throws { XCTFail("Unexpected delete") }
+        }
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let identity = CertificateIdentity(
+            commonName: "Demo", teamID: "Test", sha1Fingerprint: "abcd", sha256Fingerprint: "abc123",
+            notBefore: nil, notAfter: nil, ocspResponderURLs: []
+        )
+        saveSnapshot(to: store, identities: [identity])
+        let restored = try XCTUnwrap(store.load(keychainStore: UnavailableStore()))
+        XCTAssertEqual(restored.identities.map(\.id), [identity.id])
+        saveSnapshot(to: store, identities: restored.identities)
+        let keys = InMemoryKeychainStore()
+        XCTAssertTrue(try XCTUnwrap(store.load(keychainStore: keys)).identities.isEmpty)
+        try keys.saveSecret(Data([1]), account: "\(identity.id).p12")
+        XCTAssertEqual(try store.load(keychainStore: keys)?.identities.first?.id, identity.id)
+    }
+
+    @MainActor
     func testRemovedSourceCannotReappearOrConsumeNewAttempt() throws {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         let url = URL(string: "https://demo.example/feed")!
