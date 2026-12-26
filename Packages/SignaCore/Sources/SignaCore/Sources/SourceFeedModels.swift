@@ -284,12 +284,10 @@ extension UniversalSourceParser {
         guard scheme == "https" else {
             throw SourceParserError.insecureSchemeBlocked(raw)
         }
-        guard let host = url.host, !host.isEmpty else {
-            throw SourceParserError.invalidURL(raw)
-        }
         if url.user != nil || url.password != nil {
             throw SourceParserError.credentialsForbidden
         }
+        guard RemoteHTTPSHost.isValid(url) else { throw SourceParserError.invalidURL(raw) }
         return url
     }
 

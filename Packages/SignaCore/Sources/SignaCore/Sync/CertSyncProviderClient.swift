@@ -213,7 +213,7 @@ public struct CertSyncProviderClient: Sendable {
               (comps.path.isEmpty || comps.path == "/"),
               comps.query == nil,
               comps.fragment == nil,
-              comps.url != nil
+              let url = comps.url, RemoteHTTPSHost.isValid(url)
         else {
             throw CertSyncError.invalidProviderOrigin
         }
