@@ -118,6 +118,40 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testSignedInstallRejectsChangedSizeAndNewerModificationDate() async throws {
+        let root = try temporaryDirectory()
+        let url = root.appendingPathComponent("signed.ipa")
+        try Data([1, 2, 3]).write(to: url)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.customManifestWorkerURLString = "https://worker.example"
+        defer { model.stopLocalServer() }
+        let checks: [VerificationCheckKind] = [
+            .embeddedProfile, .teamAndCertificate, .codeSignature, .profileValidity,
+            .bundleIdentifierMatch, .extensionsIntegrity
+        ]
+        var item = ImportedAppItem(
+            displayName: "Demo", bundleIdentifier: "demo.app", version: "1", fileSizeBytes: 4,
+            ipaURL: url, isSigned: true, signedDate: Date(),
+            lastVerificationReport: VerificationReport(checks: checks.map { VerificationCheck(kind: $0, outcome: .passed(detail: "test")) })
+        )
+        for (size, date) in [(Int64(4), Date()), (3, Date().addingTimeInterval(-60))] {
+            item.fileSizeBytes = size
+            item.signedDate = date
+            do {
+                _ = try await model.prepareLocalOTAInstall(for: item)
+                XCTFail("Changed file accepted")
+            } catch {
+                XCTAssertEqual(error as? LocalOTAInstallError, .unverifiedPackage)
+            }
+            XCTAssertFalse(model.isServingLocalOTA)
+            XCTAssertNil(model.lastOTAInstallURL)
+        }
+        item.signedDate = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        _ = try await model.prepareLocalOTAInstall(for: item)
+        XCTAssertTrue(model.isServingLocalOTA)
+    }
+
+    @MainActor
     func testReplacingLocalInstallKeepsOnlyLastSession() async throws {
         let root = try temporaryDirectory()
         let url = root.appendingPathComponent("sample.ipa")

@@ -1274,7 +1274,9 @@ public final class SignaAppViewModel {
         bundleIdentifier: String,
         version: String,
         title: String,
-        loopbackHost: LoopbackHost = .ipv4
+        loopbackHost: LoopbackHost = .ipv4,
+        expectedFileSize: Int64? = nil,
+        signedAt: Date? = nil
     ) async throws -> URL {
         let trimmedWorker = effectiveManifestWorkerURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let workerURL = URL(string: trimmedWorker), workerURL.host != nil else {
@@ -1298,6 +1300,8 @@ public final class SignaAppViewModel {
             let port = try await server.start(
                 servingFileAt: ipaURL,
                 routePath: routePath,
+                expectedFileSize: expectedFileSize,
+                modifiedNoLaterThan: signedAt,
                 onLog: { [weak self] entry in
                     Task { @MainActor [weak self] in
                         guard let self, self.otaSessionToken == sessionToken else { return }
@@ -1358,6 +1362,7 @@ public final class SignaAppViewModel {
             } else {
                 server.stop()
             }
+            if case LoopbackServerError.fileChanged = error { throw LocalOTAInstallError.unverifiedPackage }
             throw error
         }
     }
@@ -1379,7 +1384,9 @@ public final class SignaAppViewModel {
             bundleIdentifier: app.bundleIdentifier,
             version: app.version,
             title: app.displayName,
-            loopbackHost: loopbackHost
+            loopbackHost: loopbackHost,
+            expectedFileSize: app.fileSizeBytes,
+            signedAt: app.signedDate
         )
         guard lastOTAInstallURL == itmsURL else { throw CancellationError() }
         if activeSigningJob?.signedIPAURL == app.ipaURL {

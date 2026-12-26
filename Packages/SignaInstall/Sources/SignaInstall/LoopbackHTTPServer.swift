@@ -3,6 +3,7 @@ import Network
 
 public enum LoopbackServerError: LocalizedError {
     case fileMissing(String)
+    case fileChanged
     case listenerFailed(String)
     case invalidRoutePath(String)
 
@@ -10,6 +11,8 @@ public enum LoopbackServerError: LocalizedError {
         switch self {
         case .fileMissing(let path):
             "Package file not found at \(path)."
+        case .fileChanged:
+            "The package no longer matches its recorded metadata."
         case .listenerFailed(let message):
             "Local HTTP server failed: \(message)"
         case .invalidRoutePath(let path):
@@ -136,17 +139,31 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     public func start(
         servingFileAt fileURL: URL,
         routePath: String = "/app.ipa",
+        expectedFileSize: Int64? = nil,
+        modifiedNoLaterThan: Date? = nil,
         onLog: (@Sendable (RequestLogEntry) -> Void)? = nil,
         onProgress: (@Sendable (_ bytesTransferred: Int64, _ totalBytes: Int64) -> Void)? = nil
     ) async throws -> UInt16 {
         guard routePath.hasPrefix("/") else {
             throw LoopbackServerError.invalidRoutePath(routePath)
         }
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        let attrs: [FileAttributeKey: Any]
+        do {
+            attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        } catch CocoaError.fileReadNoSuchFile {
             throw LoopbackServerError.fileMissing(fileURL.path)
         }
-        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        // Reuse the stat needed for HTTP ranges. This detects obvious changes,
+        // not same-size replacements with a preserved timestamp.
+        guard attrs[.type] as? FileAttributeType == .typeRegular else { throw LoopbackServerError.fileChanged }
+        if let expectedFileSize, size <= 0 || size != expectedFileSize { throw LoopbackServerError.fileChanged }
+        if let modifiedNoLaterThan {
+            // Persisted ISO-8601 dates have second precision.
+            guard let modified = attrs[.modificationDate] as? Date,
+                  floor(modified.timeIntervalSince1970) <= floor(modifiedNoLaterThan.timeIntervalSince1970)
+            else { throw LoopbackServerError.fileChanged }
+        }
 
         try Task.checkCancellation()
 
