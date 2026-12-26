@@ -174,6 +174,72 @@ final class IPAInspectorBoundaryTests: XCTestCase {
         }
     }
 
+    private func pixelPNG() throws -> Data {
+        try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        ))
+    }
+
+    func testCorruptPrimaryIconsFallBackToAppIconInEitherArchiveOrder() throws {
+        let png = try pixelPNG()
+        var damaged = png
+        damaged[43] ^= 1 // IDAT payload; signature, lengths and end marker remain intact.
+        for bad in [Data("not a PNG".utf8), png.prefix(4), png.prefix(8), png.dropLast(1), damaged] {
+            for fallbackFirst in [true, false] {
+                var archive = try sample()
+                if fallbackFirst { archive.add(bundle + "OtherAppIcon.png", bytes: png) }
+                archive.add(bundle + "ReaderIcon@3x.png", bytes: bad)
+                if !fallbackFirst { archive.add(bundle + "OtherAppIcon.png", bytes: png) }
+                try archive.write(to: url)
+                XCTAssertEqual(try IPAInspector.inspect(ipaURL: url).iconPNGData, png)
+            }
+        }
+    }
+
+    func testSmallerIconSurvivesCorruptLargerVariantWithOrWithoutDeclaredPrefix() throws {
+        let png = try pixelPNG()
+        for prefix in ["ReaderIcon", "OtherAppIcon"] {
+            var archive = try sample()
+            archive.add(bundle + prefix + "@2x.png", bytes: png)
+            archive.add(bundle + prefix + "@3x.png", bytes: Data(repeating: 0x61, count: 128))
+            try archive.write(to: url)
+            XCTAssertEqual(try IPAInspector.inspect(ipaURL: url).iconPNGData, png)
+        }
+    }
+
+    func testOptimizedPNGIsValidButCannotDisplaceADeclaredSmallerIcon() throws {
+        // Transparent 1x1 BGRA, CgBI followed by IHDR and a raw-deflate IDAT.
+        let optimized = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAAEQ2dCSUCgYIK/dXWlAAAADUlIRFIAAAABAAAAAQgGAAAAHxXEiQAAAAVJREFUY2AAAgCbDsHVAAAAAElFTkSuQmCC"
+        ))
+        var archive = try sample()
+        archive.add(bundle + "OtherAppIcon.png", bytes: optimized)
+        try archive.write(to: url)
+        XCTAssertEqual(try IPAInspector.inspect(ipaURL: url).iconPNGData, optimized)
+
+        let png = try pixelPNG()
+        archive.add(bundle + "ReaderIcon@2x.png", bytes: png)
+        archive.add(bundle + "ReaderIcon@3x.png", bytes: Data(repeating: 0, count: 128))
+        try archive.write(to: url)
+        XCTAssertEqual(try IPAInspector.inspect(ipaURL: url).iconPNGData, png)
+    }
+
+    func testInvalidIconsNeverEscapeAsPNGDataOrBorrowNestedIcons() throws {
+        let png = try pixelPNG()
+        var invalidLength = png
+        invalidLength.replaceSubrange(8..<12, with: [0xff, 0xff, 0xff, 0xff])
+        for bad in [Data(), Data([0xff, 0xd8, 0xff]), png.prefix(33), png.dropLast(12), invalidLength] {
+            var archive = try sample()
+            archive.add(bundle + "ReaderIcon.png", bytes: bad)
+            archive.add(bundle + "Watch/ReaderWatch.app/ReaderIcon.png", bytes: png)
+            archive.add(bundle + "Unrelated.png", bytes: png)
+            try archive.write(to: url)
+            let metadata = try IPAInspector.inspect(ipaURL: url)
+            XCTAssertNil(metadata.iconPNGData)
+            XCTAssertEqual(metadata.bundleIdentifier, "org.example.reader")
+        }
+    }
+
     func testNestedWatchAndMetadataDirectoriesDoNotCompeteWithTheMainBinaryPlist() throws {
         var archive = StoredIPA()
         archive.add("__MACOSX/Payload/Other.app/Info.plist", bytes: try info())
