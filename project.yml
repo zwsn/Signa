@@ -137,6 +137,8 @@ targets:
     platform: macOS
     deploymentTarget: "14.0"
     sources:
+      # Discover all hostless suites here. The catalog test reads the source .xcstrings
+      # via #filePath, not a compiled or copied localization in the test bundle.
       - path: SignaAppTests
       - path: SignaApp/App/SignaAppViewModel.swift
       - path: SignaApp/App/SignaStateStore.swift
