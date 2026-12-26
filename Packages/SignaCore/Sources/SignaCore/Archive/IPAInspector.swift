@@ -104,12 +104,13 @@ public enum IPAInspector {
         }
         defer { try? handle.close() }
 
-        let entries = try readCentralDirectory(from: handle, fileSize: fileSize)
+        let entries = try readCentralDirectory(from: handle, fileSize: fileSize, metadataOnly: true)
+        try Task.checkCancellation()
 
         // Find Payload/<App>.app/Info.plist (exact depth 3, ignoring __MACOSX).
         var matchedAppFolder: String?
         var mainInfoEntry: CentralDirectoryEntry?
-        for entry in entries {
+        for entry in entries where entry.name.hasSuffix("/Info.plist") {
             let comps = pathComponents(entry.name)
             guard comps.count == 3,
                   comps[0] == "Payload",
@@ -154,7 +155,7 @@ public enum IPAInspector {
 
         // Inspect embedded PlugIns/*.appex, Extensions/*.appex, and Watch/*.app (exact depth 5).
         var extensions: [AppExtensionInfo] = []
-        for entry in entries {
+        for entry in entries where entry.name.hasSuffix("/Info.plist") {
             let comps = pathComponents(entry.name)
             guard comps.count == 5,
                   comps[0] == "Payload",
@@ -199,6 +200,7 @@ public enum IPAInspector {
         extensions.sort { $0.relativePath < $1.relativePath }
 
         // Extract best matching primary app icon PNG (optional).
+        try Task.checkCancellation()
         let iconData = extractBestIcon(entries: entries, appFolder: appFolder, infoDict: infoDict, from: handle)
 
         return InspectedIPAMetadata(
@@ -213,7 +215,9 @@ public enum IPAInspector {
         )
     }
 
-    private static func readCentralDirectory(from handle: FileHandle, fileSize: UInt64) throws -> [CentralDirectoryEntry] {
+    private static func readCentralDirectory(
+        from handle: FileHandle, fileSize: UInt64, metadataOnly: Bool = false
+    ) throws -> [CentralDirectoryEntry] {
         let searchLen = Int(min(fileSize, maxEOCDSearchBytes))
         let searchOffset = fileSize - UInt64(searchLen)
         try handle.seek(toOffset: searchOffset)
@@ -272,19 +276,21 @@ public enum IPAInspector {
         }
 
         var entries: [CentralDirectoryEntry] = []
-        entries.reserveCapacity(Int(min(entryCount, 4096)))
+        entries.reserveCapacity(Int(min(entryCount, metadataOnly ? 32 : 4096)))
+        let infoSuffix = "/Info.plist".utf8
         var cursor = 0
+        var nextCancellationCheck = 0
         while cursor + 46 <= cdData.count {
+            if cursor >= nextCancellationCheck {
+                try Task.checkCancellation()
+                nextCancellationCheck = cursor + 256 * 1024
+            }
             guard readUInt32LE(cdData, at: cursor) == centralDirSignature else {
                 break
             }
-            let method = readUInt16LE(cdData, at: cursor + 10)
-            var compressedSize = UInt64(readUInt32LE(cdData, at: cursor + 20))
-            var uncompressedSize = UInt64(readUInt32LE(cdData, at: cursor + 24))
             let nameLen = Int(readUInt16LE(cdData, at: cursor + 28))
             let extraLen = Int(readUInt16LE(cdData, at: cursor + 30))
             let commentLen = Int(readUInt16LE(cdData, at: cursor + 32))
-            var localHeaderOffset = UInt64(readUInt32LE(cdData, at: cursor + 42))
 
             let nameStart = cursor + 46
             let extraStart = nameStart + nameLen
@@ -293,7 +299,24 @@ public enum IPAInspector {
                 throw IPAInspectorError.invalidZipArchive
             }
 
-            let nameData = cdData.subdata(in: nameStart..<extraStart)
+            let nameData = cdData[nameStart..<extraStart]
+            // Import only needs Info.plists and direct children of the app for
+            // icons. Don't allocate strings or retain metadata for other assets.
+            if metadataOnly && !nameData.suffix(infoSuffix.count).elementsEqual(infoSuffix) {
+                guard nameLen >= 4, cdData[extraStart - 4] == UInt8(ascii: "."),
+                      cdData[extraStart - 3] | 0x20 == UInt8(ascii: "p"),
+                      cdData[extraStart - 2] | 0x20 == UInt8(ascii: "n"),
+                      cdData[extraStart - 1] | 0x20 == UInt8(ascii: "g"),
+                      nameData.split(separator: UInt8(ascii: "/"), maxSplits: 3).count == 3 else {
+                    cursor = nextEntry
+                    continue
+                }
+            }
+            let method = readUInt16LE(cdData, at: cursor + 10)
+            var compressedSize = UInt64(readUInt32LE(cdData, at: cursor + 20))
+            var uncompressedSize = UInt64(readUInt32LE(cdData, at: cursor + 24))
+            var localHeaderOffset = UInt64(readUInt32LE(cdData, at: cursor + 42))
+            cursor = nextEntry
             let name = String(data: nameData, encoding: .utf8)
                 ?? String(data: nameData, encoding: .isoLatin1)
                 ?? ""
@@ -337,7 +360,6 @@ public enum IPAInspector {
                     )
                 )
             }
-            cursor = nextEntry
         }
 
         return entries
@@ -423,29 +445,21 @@ public enum IPAInspector {
             prefixes.append(contentsOf: legacy)
         }
 
-        let appPNGs = entries.filter { entry in
+        var primary: CentralDirectoryEntry?
+        var fallback: CentralDirectoryEntry?
+        for entry in entries where entry.uncompressedSize > 0 && entry.uncompressedSize <= UInt64(maxIconBytes) {
             let comps = pathComponents(entry.name)
-            return comps.count == 3
-                && comps[0] == "Payload"
-                && comps[1] == appFolder
-                && comps[2].lowercased().hasSuffix(".png")
-                && entry.uncompressedSize > 0
-                && entry.uncompressedSize <= UInt64(maxIconBytes)
-        }
-
-        var candidates = appPNGs.filter { entry in
-            let file = pathComponents(entry.name).last ?? ""
-            return prefixes.contains { prefix in
-                file == prefix || file.hasPrefix(prefix)
+            guard comps.count == 3, comps[0] == "Payload", comps[1] == appFolder,
+                  comps[2].lowercased().hasSuffix(".png") else { continue }
+            let file = comps[2]
+            if prefixes.contains(where: { file.hasPrefix($0) }) {
+                if entry.uncompressedSize > (primary?.uncompressedSize ?? 0) { primary = entry }
+            } else if primary == nil, entry.uncompressedSize > (fallback?.uncompressedSize ?? 0),
+                      file.lowercased().contains("appicon") {
+                fallback = entry
             }
         }
-        if candidates.isEmpty {
-            candidates = appPNGs.filter { entry in
-                let file = (pathComponents(entry.name).last ?? "").lowercased()
-                return file.contains("appicon")
-            }
-        }
-        guard let best = candidates.max(by: { $0.uncompressedSize < $1.uncompressedSize }),
+        guard let best = primary ?? fallback,
               (try? validateSafePath(best.name)) != nil,
               let data = try? extractEntry(best, from: handle, maxBytes: maxIconBytes),
               data.starts(with: [0x89, 0x50, 0x4E, 0x47]) // PNG magic
