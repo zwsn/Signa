@@ -174,6 +174,73 @@ final class IPAInspectorBoundaryTests: XCTestCase {
         }
     }
 
+    // Header and string-table bytes only. No executable code or actual libraries.
+    private func loadCommand(
+        _ path: String, weak: Bool = false, nameOffset: UInt32 = 24, terminated: Bool = true
+    ) -> Data {
+        var name = Data(path.utf8)
+        if terminated { name.append(0) }
+        let size = (24 + name.count + 7) & ~7
+        var command = Data()
+        for field: UInt32 in [weak ? 0x80000018 : 0x0c, UInt32(size), nameOffset, 0, 0, 0] {
+            command.appendLE(field)
+        }
+        command.append(name)
+        command.append(Data(repeating: terminated ? 0 : 0xff, count: size - command.count))
+        return command
+    }
+
+    private func inspectCommands(_ commands: [Data]) throws -> [EmbeddedDylibInfo] {
+        var header = Data()
+        let size = commands.reduce(0) { $0 + $1.count }
+        for field: UInt32 in [0xFEEDFACF, 0x0100000C, 0, 2, UInt32(commands.count), UInt32(size), 0, 0] {
+            header.appendLE(field)
+        }
+        for command in commands { header.append(command) }
+        var archive = try sample()
+        archive.add(bundle + "Reader", bytes: header)
+        try archive.write(to: url)
+        return try IPAInspector.inspectEmbeddedDylibs(ipaURL: url)
+    }
+
+    func testNestedDylibsKeepExactLoadPathsAndWeakFlagsAndDeduplicateByPath() throws {
+        let first = "@rpath/Nested/Reader.dylib"
+        let second = "@loader_path/Extras/Subfolder/Reader.dylib"
+        let third = "@executable_path/Frameworks/Extra Library/Alpha.v2.DYLIB"
+        let found = try inspectCommands([
+            loadCommand(first), loadCommand(second, weak: true), loadCommand(third), loadCommand(first),
+            loadCommand("/usr/lib/libSystem.B.dylib"), loadCommand("@rpath/Extras/libswiftCore.dylib"),
+            loadCommand("@rpath/Widget.framework/Widget"), loadCommand("Local/Dependency.dylib"),
+        ])
+        XCTAssertEqual(found.map(\.fileName), ["Alpha.v2.DYLIB", "Reader.dylib", "Reader.dylib"])
+        XCTAssertEqual(Set(found), [
+            EmbeddedDylibInfo(loadPath: first, fileName: "Reader.dylib", isWeak: false),
+            EmbeddedDylibInfo(loadPath: second, fileName: "Reader.dylib", isWeak: true),
+            EmbeddedDylibInfo(loadPath: third, fileName: "Alpha.v2.DYLIB", isWeak: false),
+        ])
+    }
+
+    func testNoncanonicalLoadPathsAreNotOfferedForRemoval() throws {
+        let invalid = [
+            "@rpath/", "@rpath/.dylib", "@loader_path/../Outside.dylib", "@rpath//Root.dylib",
+            "@executable_path/Frameworks/./Alias.dylib", "@rpath/Bad\\Name.dylib",
+            "@RPATH/Case.dylib", "@rpathBackup/NotRelative.dylib",
+        ]
+        XCTAssertTrue(try inspectCommands(invalid.map { loadCommand($0) }).isEmpty)
+    }
+
+    func testDylibNamesMustBeTerminatedAndContainedWithinTheirOwnLoadCommand() throws {
+        let valid = "@rpath/Modules/Valid.dylib"
+        let found = try inspectCommands([
+            loadCommand("@rpath/Header.dylib", nameOffset: 8),
+            loadCommand("@rpath/Outside.dylib", nameOffset: .max),
+            loadCommand("@rpath/Bad.dylib", terminated: false), // Exactly 16 bytes, no NUL or padding.
+            loadCommand(valid),
+        ])
+        XCTAssertEqual(found.map(\.loadPath), [valid])
+        XCTAssertTrue(try inspectCommands([Data(loadCommand(valid).dropLast())]).isEmpty)
+    }
+
     private func pixelPNG() throws -> Data {
         try XCTUnwrap(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
