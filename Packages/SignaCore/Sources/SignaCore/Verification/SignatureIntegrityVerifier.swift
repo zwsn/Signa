@@ -148,7 +148,8 @@ public enum SignatureIntegrityVerifier {
         }
 
         // 4. Match signed bundle metadata against the executable's CodeDirectory.
-        let codeSignatureOutcome = main.signatureOutcome
+        let team = expectedTeamID.flatMap { $0.isEmpty ? nil : $0 } ?? parsedProfile?.primaryTeamID
+        let codeSignatureOutcome = main.signatureOutcome(teamID: team)
 
         // 5. Profile validity (expiration + OCSP revocation status)
         let validityOutcome: VerificationCheckOutcome
@@ -226,7 +227,6 @@ public enum SignatureIntegrityVerifier {
                     repair: "Remove the extensions and Watch apps or switch to a matching Wildcard profile and re-sign."
                 )
             } else {
-                let team = expectedTeamID.flatMap { $0.isEmpty ? nil : $0 } ?? profile.primaryTeamID
                 var broken: String?
                 for ext in remainingExtensions {
                     let extURL = appBundleURL.appendingPathComponent(ext.relativePath, isDirectory: true)
@@ -268,7 +268,8 @@ public enum SignatureIntegrityVerifier {
                         break
                     }
                     let metadata = SignedBundleMetadata(in: extURL)
-                    guard metadata.identifier == ext.bundleIdentifier, case .passed = metadata.signatureOutcome else {
+                    guard metadata.identifier == ext.bundleIdentifier,
+                          case .passed = metadata.signatureOutcome(teamID: team) else {
                         broken = "Extension '\(ext.displayName)' is missing a matching executable signature or bundle seal."
                         break
                     }
@@ -344,7 +345,7 @@ private struct SignedBundleMetadata {
             .flatMap { BundleEntry.regularFile(named: $0, inside: bundle) }
     }
 
-    var signatureOutcome: VerificationCheckOutcome {
+    func signatureOutcome(teamID: String?) -> VerificationCheckOutcome {
         guard let resources = BundleEntry.codeResources(in: bundle) else {
             return .failed(
                 reason: "_CodeSignature/CodeResources is missing.",
@@ -358,7 +359,7 @@ private struct SignedBundleMetadata {
             )
         }
         guard MachOSignatureInspector.matchesBundleMetadata(
-            at: executable, identifier: identifier, info: info, resourcesURL: resources
+            at: executable, identifier: identifier, teamID: teamID, info: info, resourcesURL: resources
         ) else {
             return .failed(
                 reason: "The executable signature is missing, malformed or does not match the bundle metadata.",

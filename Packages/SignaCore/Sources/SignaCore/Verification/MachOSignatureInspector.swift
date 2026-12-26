@@ -109,7 +109,9 @@ public enum MachOSignatureInspector {
 
     /// Check the metadata sealed by each CodeDirectory. This does not authenticate
     /// the signer or rehash executable pages and individual resource files.
-    static func matchesBundleMetadata(at binaryURL: URL, identifier: String, info: Data, resourcesURL: URL) -> Bool {
+    static func matchesBundleMetadata(
+        at binaryURL: URL, identifier: String, teamID: String?, info: Data, resourcesURL: URL
+    ) -> Bool {
         guard let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
               let ranges = try? signatureRanges(in: data), !ranges.isEmpty,
               let resources = try? Data(contentsOf: resourcesURL, options: .mappedIfSafe),
@@ -121,6 +123,7 @@ public enum MachOSignatureInspector {
             guard let slots = blobs(in: data[range]), slots[0] != nil else { return false }
             for (slot, directory) in slots where slot == 0 || (0x1000..<0x1005).contains(slot) {
                 guard directory.count >= 44, readUInt32BE(directory, at: 0) == 0xFADE_0C02 else { return false }
+                let version = readUInt32BE(directory, at: 8)
                 let hashes = Int(readUInt32BE(directory, at: 16))
                 let name = Int(readUInt32BE(directory, at: 20))
                 let special = Int(readUInt32BE(directory, at: 24))
@@ -129,11 +132,21 @@ public enum MachOSignatureInspector {
                 let type = directory[directory.startIndex + 37]
                 guard width > 0, hashes <= directory.count,
                       pages > 0, pages <= (directory.count - hashes) / width,
-                      special >= 3, special <= hashes / width,
-                      name >= 44, name + identifier.utf8.count < hashes - special * width else { return false }
-                let idStart = directory.startIndex + name
-                let idEnd = idStart + identifier.utf8.count
-                guard directory[idEnd] == 0, directory[idStart..<idEnd].elementsEqual(identifier.utf8) else { return false }
+                      special >= 3, special <= hashes / width else { return false }
+                let stringsEnd = hashes - special * width
+                let hasTeamField = version >= 0x20200
+                func matches(_ value: String, at offset: Int) -> Bool {
+                    guard offset >= (hasTeamField ? 52 : 44), offset + value.utf8.count < stringsEnd else { return false }
+                    let start = directory.startIndex + offset
+                    let end = start + value.utf8.count
+                    return directory[end] == 0 && directory[start..<end].elementsEqual(value.utf8)
+                }
+                guard matches(identifier, at: name) else { return false }
+                if hasTeamField, let teamID {
+                    // Ad hoc directories have no team string. If present, compare it exactly.
+                    let offset = Int(readUInt32BE(directory, at: 48))
+                    guard offset == 0 || matches(teamID, at: offset) else { return false }
+                }
 
                 if digests[type] == nil {
                     guard let infoHash = digest(info, type: type),
