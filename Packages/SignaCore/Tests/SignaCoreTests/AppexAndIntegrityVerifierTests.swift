@@ -23,7 +23,8 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
             appendLE32(0x0000001D, to: &data) // LC_CODE_SIGNATURE
             appendLE32(16, to: &data)         // cmdsize
             appendLE32(48, to: &data)         // dataoff
-            appendLE32(128, to: &data)        // datasize (> 0)
+            appendLE32(128, to: &data)        // datasize
+            data.append(Data(count: 128))    // In-range payload for the load-command tests.
         }
         return data
     }
@@ -55,7 +56,10 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         if includeCodeResources {
             let csDir = dir.appendingPathComponent("_CodeSignature", isDirectory: true)
             try FileManager.default.createDirectory(at: csDir, withIntermediateDirectories: true)
-            try Data("<plist/>".utf8).write(to: csDir.appendingPathComponent("CodeResources"))
+            let files = ["Info.plist": Data(Insecure.SHA1.hash(data: infoData))]
+            let resources: [String: Any] = ["files": files, "files2": [String: Any]()]
+            try PropertyListSerialization.data(fromPropertyList: resources, format: .xml, options: 0)
+                .write(to: csDir.appendingPathComponent("CodeResources"))
         }
 
         if let profileCMS {
