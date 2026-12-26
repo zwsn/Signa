@@ -370,7 +370,12 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             if let colon = line.firstIndex(of: ":") {
                 let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
                 let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                headers[name] = value
+                if name == "range", headers[name] != nil {
+                    // Keep repeated fields subject to our single-interval policy.
+                    headers[name, default: ""] += ",\(value)"
+                } else {
+                    headers[name] = value
+                }
             }
         }
         let userAgent = headers["user-agent"] ?? "-"
@@ -747,37 +752,28 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     }
 
     private func parseByteRange(_ header: String, totalSize: Int64) -> RangeParseResult {
-        guard totalSize > 0 else { return .invalid }
-        let trimmed = header.trimmingCharacters(in: .whitespaces)
-        guard trimmed.lowercased().hasPrefix("bytes=") else { return .invalid }
-        let spec = String(trimmed.dropFirst(6))
-        // Multi-range requests are not needed for OTA downloads.
-        guard !spec.contains(",") else { return .invalid }
-        let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2 else { return .invalid }
+        guard totalSize > 0, header.prefix(6).lowercased() == "bytes=" else { return .invalid }
+        let spec = header.dropFirst(6)
+        guard let separator = spec.firstIndex(of: "-") else { return .invalid }
+        let startText = spec[..<separator]
+        let endText = spec[spec.index(after: separator)...]
 
-        let startText = parts[0].trimmingCharacters(in: .whitespaces)
-        let endText = parts[1].trimmingCharacters(in: .whitespaces)
+        // A single interval contains only ASCII digits and one hyphen. Saturate
+        // oversized decimal values: a start is unsatisfiable, an end/suffix clips.
+        func position(_ text: Substring) -> Int64? {
+            guard !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return Int64(text) ?? .max
+        }
 
         if startText.isEmpty {
-            // Suffix-byte-range-spec: bytes=-N
-            guard let suffix = Int64(endText), suffix > 0 else { return .invalid }
-            let start = max(totalSize - suffix, 0)
-            return .valid(start: start, end: totalSize - 1)
+            guard let suffix = position(endText), suffix > 0 else { return .invalid }
+            return .valid(start: max(totalSize - suffix, 0), end: totalSize - 1)
         }
 
-        guard let start = Int64(startText), start >= 0, start < totalSize else {
-            return .invalid
-        }
-
-        if endText.isEmpty {
-            return .valid(start: start, end: totalSize - 1)
-        }
-
-        guard let requestedEnd = Int64(endText), requestedEnd >= start else {
-            return .invalid
-        }
-        return .valid(start: start, end: min(requestedEnd, totalSize - 1))
+        guard let start = position(startText), start < totalSize else { return .invalid }
+        if endText.isEmpty { return .valid(start: start, end: totalSize - 1) }
+        guard let end = position(endText), end >= start else { return .invalid }
+        return .valid(start: start, end: min(end, totalSize - 1))
     }
 
     private func extractHostString(from endpoint: NWEndpoint) -> String {
