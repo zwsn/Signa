@@ -118,6 +118,47 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledImportCannotMoveStagedFileOrReportAnOldError() async throws {
+        let root = try temporaryDirectory()
+        let source = root.appendingPathComponent("input.ipa")
+        let destination = root.appendingPathComponent("output.ipa")
+        try Data([1, 2]).write(to: source)
+        let task = Task { @MainActor in
+            try await SignaAppViewModel.transferLocalIPA(from: source, to: destination, move: true) { _, _ in }
+        }
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("A cancelled transfer must not touch the source")
+        } catch is CancellationError {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.startBackgroundIPAImport(from: source, moveStagedFile: true)
+        model.cancelActiveIPAImport()
+        model.lastBannerError = "Current request"
+        await Task.yield()
+        XCTAssertNil(model.activeIPAImport)
+        XCTAssertNil(model.lastIPAImportFailure)
+        XCTAssertEqual(model.lastBannerError, "Current request")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testLocalTransferCopiesOrMovesWithoutChangingBytes() async throws {
+        let root = try temporaryDirectory()
+        let source = root.appendingPathComponent("input.ipa")
+        let data = Data(repeating: 23, count: 512 * 1024 + 1)
+        try data.write(to: source)
+        for move in [false, true] {
+            let destination = root.appendingPathComponent(move ? "moved.ipa" : "copied.ipa")
+            try await SignaAppViewModel.transferLocalIPA(from: source, to: destination, move: move) { _, _ in }
+            XCTAssertEqual(try Data(contentsOf: destination), data)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: source.path), !move)
+        }
+    }
+
+    @MainActor
     func testSigningCancellationReachesWorkAndUsesOneJobID() async throws {
         actor WaitingEngine: SignaSigningEngineProtocol {
             let started: XCTestExpectation

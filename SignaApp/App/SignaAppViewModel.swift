@@ -1435,9 +1435,6 @@ public final class SignaAppViewModel {
         cleanupDirectory: URL? = nil
     ) {
         activeImportTask?.cancel()
-        if let previousDir = activeImportCleanupDirectory, previousDir != cleanupDirectory {
-            try? FileManager.default.removeItem(at: previousDir)
-        }
         activeImportCleanupDirectory = cleanupDirectory
         let runToken = UUID()
         activeImportRunToken = runToken
@@ -1449,7 +1446,8 @@ public final class SignaAppViewModel {
         SignaHaptics.downloadStarted()
         activeImportTask = Task { @MainActor [weak self] in
             defer {
-                if let cleanupDirectory {
+                if let cleanupDirectory,
+                   self?.activeImportRunToken == runToken || self?.activeImportCleanupDirectory != cleanupDirectory {
                     try? FileManager.default.removeItem(at: cleanupDirectory)
                 }
                 if let self, self.activeImportRunToken == runToken {
@@ -1458,24 +1456,25 @@ public final class SignaAppViewModel {
                     self.activeImportRunToken = nil
                 }
             }
-            guard let self else { return }
+            guard let self, self.activeImportRunToken == runToken, !Task.isCancelled else { return }
             do {
                 _ = try await self.importIPA(from: url, moveStagedFile: moveStagedFile)
+                guard self.activeImportRunToken == runToken, !Task.isCancelled else { return }
                 self.libraryFilter = .library
                 SignaHaptics.downloadCompleted()
-            } catch is CancellationError {
-                // User cancelled intentionally.
-            } catch is IPAInspectorError {
-                self.lastIPAImportFailure = .invalidIPA
-                self.lastBannerError = IPAInspectorError.invalidZipArchive.errorDescription
-                SignaHaptics.downloadFailed()
-            } catch is URLError, is SignaNetworkError, is SourceParserError {
-                self.lastIPAImportFailure = .downloadFailed
-                self.lastBannerError = "Couldn’t download this IPA. Check the HTTPS URL and try again."
-                SignaHaptics.downloadFailed()
             } catch {
-                self.lastIPAImportFailure = url.isFileURL ? .fileImportFailed : .downloadFailed
-                self.lastBannerError = error.localizedDescription
+                guard self.activeImportRunToken == runToken, !Task.isCancelled, !(error is CancellationError) else { return }
+                switch error {
+                case is IPAInspectorError:
+                    self.lastIPAImportFailure = .invalidIPA
+                    self.lastBannerError = IPAInspectorError.invalidZipArchive.errorDescription
+                case is URLError, is SignaNetworkError, is SourceParserError:
+                    self.lastIPAImportFailure = .downloadFailed
+                    self.lastBannerError = "Couldn’t download this IPA. Check the HTTPS URL and try again."
+                default:
+                    self.lastIPAImportFailure = url.isFileURL ? .fileImportFailed : .downloadFailed
+                    self.lastBannerError = error.localizedDescription
+                }
                 SignaHaptics.downloadFailed()
             }
         }
@@ -1485,10 +1484,8 @@ public final class SignaAppViewModel {
         activeImportTask?.cancel()
         activeImportTask = nil
         activeImportRunToken = nil
-        if let cleanupDir = activeImportCleanupDirectory {
-            try? FileManager.default.removeItem(at: cleanupDir)
-            activeImportCleanupDirectory = nil
-        }
+        // The task owns its staging directory until any coordinated read has unwound.
+        activeImportCleanupDirectory = nil
         activeIPAImport = nil
         SignaHaptics.downloadCancelled()
     }
@@ -1500,6 +1497,7 @@ public final class SignaAppViewModel {
         showImportCard: Bool = true,
         sourceMetadata: (hostname: String, sourceURL: URL, version: String)? = nil
     ) async throws -> ImportedAppItem {
+        try Task.checkCancellation()
         let entryID = UUID()
         let rawFilename = url.lastPathComponent.isEmpty ? "app.ipa" : url.lastPathComponent
         let sanitizedFilename = sanitizeFilename(rawFilename)
@@ -1538,52 +1536,23 @@ public final class SignaAppViewModel {
         let destURL = entryDir.appendingPathComponent(finalFilename)
         var sourceHostname = sourceMetadata?.hostname
 
+        let onProgress: @Sendable (Int64, Int64) -> Void = { [weak self] written, expected in
+            guard showImportCard else { return }
+            Task { @MainActor [weak self] in
+                guard let self, var current = self.activeIPAImport, current.id == entryID,
+                      current.stage == .transferring else { return }
+                current.bytesCompleted = written
+                if expected > 0 { current.totalBytesExpected = expected }
+                self.activeIPAImport = current
+            }
+        }
         do {
             if url.isFileURL {
-                if moveStagedFile {
-                    try await Task.detached(priority: .userInitiated) {
-                        let fm = FileManager.default
-                        do {
-                            try fm.moveItem(at: url, to: destURL)
-                        } catch {
-                            try Self.streamCopyLocalIPA(from: url, to: destURL) { _, _ in }
-                        }
-                    }.value
-                } else {
-                    let onProgress: @Sendable (Int64, Int64) -> Void = { [weak self] copied, expected in
-                        guard showImportCard else { return }
-                        Task { @MainActor [weak self] in
-                            guard let self, var current = self.activeIPAImport, current.id == entryID, current.stage == .transferring else {
-                                return
-                            }
-                            current.bytesCompleted = copied
-                            if expected > 0 {
-                                current.totalBytesExpected = expected
-                            }
-                            self.activeIPAImport = current
-                        }
-                    }
-                    try await Task.detached(priority: .userInitiated) {
-                        try Self.streamCopyLocalIPA(from: url, to: destURL, onProgress: onProgress)
-                    }.value
-                }
+                try await Self.transferLocalIPA(from: url, to: destURL, move: moveStagedFile, onProgress: onProgress)
             } else {
                 let verifiedURL = try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
                 if sourceHostname == nil {
                     sourceHostname = verifiedURL.host
-                }
-                let onProgress: @Sendable (Int64, Int64) -> Void = { [weak self] written, expected in
-                    guard showImportCard else { return }
-                    Task { @MainActor [weak self] in
-                        guard let self, var current = self.activeIPAImport, current.id == entryID, current.stage == .transferring else {
-                            return
-                        }
-                        current.bytesCompleted = written
-                        if expected > 0 {
-                            current.totalBytesExpected = expected
-                        }
-                        self.activeIPAImport = current
-                    }
                 }
                 try await Self.downloadHTTPSIPAWithProgress(from: verifiedURL, to: destURL, onProgress: onProgress)
             }
@@ -1595,9 +1564,7 @@ public final class SignaAppViewModel {
                 activeIPAImport = current
             }
 
-            let metadata = try await Task.detached(priority: .userInitiated) {
-                try IPAInspector.inspect(ipaURL: destURL)
-            }.value
+            let metadata = try await Self.inspectLocalIPA(at: destURL)
             try Task.checkCancellation()
 
             let resolvedVersion = metadata.version.isEmpty ? (sourceMetadata?.version ?? metadata.version) : metadata.version
@@ -1620,25 +1587,41 @@ public final class SignaAppViewModel {
             return item
         } catch {
             try? FileManager.default.removeItem(at: entryDir)
-            if !(error is CancellationError) {
-                lastBannerError = error.localizedDescription
-            }
+            try Task.checkCancellation()
             throw error
         }
     }
 
-    private nonisolated static func streamCopyLocalIPA(
+    // Nonisolated async work runs off the main actor in the importing task itself,
+    // so the existing chunk-level cancellation check observes the caller's flag.
+    private nonisolated static func inspectLocalIPA(at url: URL) async throws -> InspectedIPAMetadata {
+        try Task.checkCancellation()
+        return try IPAInspector.inspect(ipaURL: url)
+    }
+
+    nonisolated static func transferLocalIPA(
         from sourceURL: URL,
         to destinationURL: URL,
+        move: Bool,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) throws {
+    ) async throws {
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        if move {
+            do {
+                try fm.moveItem(at: sourceURL, to: destinationURL)
+                return
+            } catch {
+                try Task.checkCancellation()
+                // Some providers only allow a coordinated copy.
+            }
+        }
         let didAccess = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if didAccess {
                 sourceURL.stopAccessingSecurityScopedResource()
             }
         }
-        let fm = FileManager.default
         guard fm.createFile(atPath: destinationURL.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -1698,12 +1681,10 @@ public final class SignaAppViewModel {
         var request = URLRequest(url: url)
         request.timeoutInterval = 180
         let task = session.downloadTask(with: request)
-        delegate.attach(task: task)
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                delegate.start(continuation: continuation)
-                task.resume()
+                delegate.start(task: task, continuation: continuation)
             }
         } onCancel: {
             delegate.cancel()
@@ -2160,16 +2141,17 @@ private final class StreamingIPADownloadDelegate: NSObject, URLSessionDownloadDe
         self.onProgress = onProgress
     }
 
-    func attach(task: URLSessionDownloadTask) {
+    func start(task: URLSessionDownloadTask, continuation: CheckedContinuation<Void, Error>) {
+        // Publish the continuation before cancellation can reach the URLSession task.
         lock.lock()
         self.task = task
-        lock.unlock()
-    }
-
-    func start(continuation: CheckedContinuation<Void, Error>) {
-        lock.lock()
         self.continuation = continuation
         lock.unlock()
+        if Task.isCancelled {
+            task.cancel()
+        } else {
+            task.resume()
+        }
     }
 
     func cancel() {
@@ -2187,6 +2169,7 @@ private final class StreamingIPADownloadDelegate: NSObject, URLSessionDownloadDe
         }
         finished = true
         continuation = nil
+        task = nil
         lock.unlock()
         cont.resume(with: result)
     }
