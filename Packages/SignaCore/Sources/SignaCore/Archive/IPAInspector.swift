@@ -252,7 +252,7 @@ public enum IPAInspector {
            eocdIdx >= 20,
            readUInt32LE(tail, at: eocdIdx - 20) == zip64EOCDLocatorSignature {
             let zip64EOCDOffset = readUInt64LE(tail, at: eocdIdx - 12)
-            guard zip64EOCDOffset + 56 <= fileSize else {
+            guard fileSize >= 56, zip64EOCDOffset <= fileSize - 56 else {
                 throw IPAInspectorError.invalidZipArchive
             }
             try handle.seek(toOffset: zip64EOCDOffset)
@@ -266,7 +266,7 @@ public enum IPAInspector {
             cdOffset = readUInt64LE(z64, at: 48)
         }
 
-        guard cdOffset + cdSize <= fileSize, cdSize <= 64 * 1024 * 1024 else {
+        guard cdSize <= 64 * 1024 * 1024, cdSize <= fileSize, cdOffset <= fileSize - cdSize else {
             throw IPAInspectorError.invalidZipArchive
         }
 
@@ -323,7 +323,7 @@ public enum IPAInspector {
 
             // Parse ZIP64 extra field (header ID 0x0001) when any 32-bit field is saturated.
             if compressedSize == 0xFFFFFFFF || uncompressedSize == 0xFFFFFFFF || localHeaderOffset == 0xFFFFFFFF {
-                let extra = cdData.subdata(in: extraStart..<(extraStart + extraLen))
+                let extra = cdData[extraStart..<(extraStart + extraLen)]
                 var ec = 0
                 while ec + 4 <= extra.count {
                     let fieldID = readUInt16LE(extra, at: ec)
@@ -386,6 +386,7 @@ public enum IPAInspector {
 
         let compCount = Int(entry.compressedSize)
         if compCount == 0 {
+            guard entry.uncompressedSize == 0 else { throw IPAInspectorError.invalidZipArchive }
             return Data()
         }
         guard let compressed = try handle.read(upToCount: compCount), compressed.count == compCount else {
@@ -394,6 +395,7 @@ public enum IPAInspector {
 
         switch entry.compressionMethod {
         case 0: // Stored
+            guard entry.compressedSize == entry.uncompressedSize else { throw IPAInspectorError.invalidZipArchive }
             return compressed
         case 8: // Deflate (raw RFC 1951 stream — matches COMPRESSION_ZLIB)
             let expectedSize = max(Int(entry.uncompressedSize), 64)
@@ -415,10 +417,11 @@ public enum IPAInspector {
                     )
                 }
             }
-            guard decodedCount > 0 || entry.uncompressedSize == 0 else {
+            guard decodedCount == Int(entry.uncompressedSize) else {
                 throw IPAInspectorError.decompressionFailed(entry.name)
             }
-            return dst.subdata(in: 0..<decodedCount)
+            if dst.count != decodedCount { dst.count = decodedCount }
+            return dst
         default:
             throw IPAInspectorError.unsupportedCompressionMethod(entry.compressionMethod)
         }
