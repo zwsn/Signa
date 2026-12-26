@@ -1,6 +1,21 @@
 import CryptoKit
 import Foundation
 import SignaCore
+
+/// Pure HTTPS image URL & redirect validation shared with hostless tests.
+enum SignaImageURLPolicy {
+    static func validatedImageURL(_ url: URL) throws -> URL {
+        try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
+    }
+
+    static func validatedRedirectRequest(_ request: URLRequest) -> URLRequest? {
+        guard let url = request.url, (try? validatedImageURL(url)) != nil else {
+            return nil
+        }
+        return request
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
@@ -17,11 +32,7 @@ private final class ImageHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard request.url?.scheme?.lowercased() == "https" else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
+        completionHandler(SignaImageURLPolicy.validatedRedirectRequest(request))
     }
 }
 
@@ -67,7 +78,7 @@ actor SignaImageCache {
     }
 
     func loadImage(from url: URL) async throws -> UIImage {
-        let verified = try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
+        let verified = try SignaImageURLPolicy.validatedImageURL(url)
         if let cached = cachedImage(for: verified) {
             return cached
         }
@@ -84,8 +95,8 @@ actor SignaImageCache {
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw SignaImageCacheError.httpStatus(http.statusCode)
             }
-            if let finalURL = response.url, finalURL.scheme?.lowercased() != "https" {
-                throw SourceParserError.insecureSchemeBlocked(finalURL.absoluteString)
+            if let finalURL = response.url {
+                _ = try SignaImageURLPolicy.validatedImageURL(finalURL)
             }
             guard data.count <= 16 * 1024 * 1024, let image = UIImage(data: data) else {
                 throw SignaImageCacheError.invalidImageData
