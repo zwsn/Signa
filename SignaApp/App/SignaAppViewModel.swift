@@ -1003,15 +1003,13 @@ public final class SignaAppViewModel {
     public func refreshOCSPStatus(forIdentityID id: String) async {
         guard let idx = identities.firstIndex(where: { $0.id == id }) else { return }
         if let notAfter = identities[idx].notAfter, notAfter <= Date() {
-            identities[idx].ocspStatus = .expired
-            identities[idx].ocspCheckedAt = Date()
+            identities[idx].recordOCSPStatus(.expired)
             return
         }
 
         let fingerprint = identities[idx].sha256Fingerprint
         guard let p12Data = try? keychainStore.loadSecret(account: "\(fingerprint).p12") else {
-            identities[idx].ocspStatus = .unknown(reason: "Certificate data unavailable.")
-            identities[idx].ocspCheckedAt = Date()
+            identities[idx].recordOCSPStatus(.unknown(reason: "Certificate data unavailable."))
             return
         }
         let passwordData = try? keychainStore.loadSecret(account: "\(fingerprint).password")
@@ -1021,34 +1019,48 @@ public final class SignaAppViewModel {
         do {
             inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: password)
         } catch {
-            identities[idx].ocspStatus = .unknown(reason: error.localizedDescription)
-            identities[idx].ocspCheckedAt = Date()
+            identities[idx].recordOCSPStatus(.unknown(reason: error.localizedDescription))
             return
         }
 
+        guard inspected.leaf.sha256Fingerprint == id else {
+            identities[idx].recordOCSPStatus(.unknown(reason: "Certificate data unavailable."))
+            return
+        }
+        await refreshOCSPStatus(using: inspected)
+    }
+
+    private func refreshOCSPStatus(using inspected: (leaf: X509CertificateInfo, chain: [X509CertificateInfo])) async {
+        let id = inspected.leaf.sha256Fingerprint
+        guard let idx = identities.firstIndex(where: { $0.id == id }) else { return }
+        if let notAfter = inspected.leaf.notAfter, notAfter <= Date() {
+            identities[idx].recordOCSPStatus(.expired)
+            return
+        }
         guard !inspected.leaf.ocspResponderURLs.isEmpty else {
-            identities[idx].ocspStatus = .unknown(reason: "No OCSP responder URL in certificate.")
-            identities[idx].ocspCheckedAt = Date()
+            identities[idx].recordOCSPStatus(.unknown(reason: "No OCSP responder URL in certificate."))
             return
         }
 
-        var candidates = inspected.chain
-        for gen in 1...8 {
-            if let pem = ZSignBridge.appleWWDRIntermediatePEM(generation: gen),
-               let parsed = X509CertificateParser.parsePEM(pem) {
-                candidates.append(parsed)
+        var issuer = OCSPClient.findIssuer(for: inspected.leaf, in: inspected.chain)
+        if issuer == nil {
+            for gen in 1...8 {
+                if let pem = ZSignBridge.appleWWDRIntermediatePEM(generation: gen),
+                   let parsed = X509CertificateParser.parsePEM(pem),
+                   parsed.subjectNameSHA1 == inspected.leaf.issuerNameSHA1 {
+                    issuer = parsed
+                    break
+                }
             }
         }
-        guard let issuer = OCSPClient.findIssuer(for: inspected.leaf, in: candidates) else {
-            identities[idx].ocspStatus = .unknown(reason: "Issuing Apple WWDR intermediate certificate not found.")
-            identities[idx].ocspCheckedAt = Date()
+        guard let issuer else {
+            identities[idx].recordOCSPStatus(.unknown(reason: "Issuing Apple WWDR intermediate certificate not found."))
             return
         }
 
         let status = await OCSPClient.checkStatus(cert: inspected.leaf, issuer: issuer)
         if let currentIdx = identities.firstIndex(where: { $0.id == id }) {
-            identities[currentIdx].ocspStatus = status
-            identities[currentIdx].ocspCheckedAt = Date()
+            identities[currentIdx].recordOCSPStatus(status)
         }
     }
 
@@ -1057,7 +1069,8 @@ public final class SignaAppViewModel {
         password: String,
         profilePayloads: [Data]
     ) throws -> CertificateIdentity {
-        let certInfo = try PKCS12Inspector.inspect(p12Data: p12Data, password: password)
+        let inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: password)
+        let certInfo = inspected.leaf
         let parsedProfiles = try profilePayloads.map { try MobileProvisionParser.parse(data: $0) }
 
         let expectedTeamFromProfiles = parsedProfiles.first?.primaryTeamID
@@ -1106,9 +1119,8 @@ public final class SignaAppViewModel {
             identities[existingIdx] = updated
             selectedIdentityID = updated.id
             selectedProfileUUID = updated.defaultProfileUUID
-            let targetID = updated.id
-            Task { await refreshOCSPStatus(forIdentityID: targetID) }
-            return identities[existingIdx]
+            Task { await refreshOCSPStatus(using: inspected) }
+            return updated
         }
 
         var identity = CertificateIdentity(
@@ -1126,8 +1138,7 @@ public final class SignaAppViewModel {
         identities.insert(identity, at: 0)
         selectedIdentityID = identity.id
         selectedProfileUUID = identity.defaultProfileUUID
-        let targetID = identity.id
-        Task { await refreshOCSPStatus(forIdentityID: targetID) }
+        Task { await refreshOCSPStatus(using: inspected) }
         return identity
     }
 
@@ -2160,6 +2171,10 @@ public final class SignaAppViewModel {
 }
 
 private extension CertificateIdentity {
+    mutating func recordOCSPStatus(_ status: OCSPStatus) {
+        ocspStatus = status
+        ocspCheckedAt = Date()
+    }
     mutating func mergeProfile(_ profile: ProvisioningProfile) {
         if let index = profiles.firstIndex(where: { $0.uuid == profile.uuid }) {
             profiles[index] = profile

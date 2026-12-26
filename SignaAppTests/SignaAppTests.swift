@@ -118,6 +118,18 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testMissingCertificateDataUpdatesOnlyRequestedIdentityWithoutNetwork() async throws {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        let identity = try XCTUnwrap(SignaAppViewModel.preview.selectedIdentity)
+        model.identities = [identity]
+        await model.refreshOCSPStatus(forIdentityID: "other")
+        XCTAssertEqual(model.identities, [identity])
+        await model.refreshOCSPStatus(forIdentityID: identity.id)
+        XCTAssertEqual(model.identities.first?.ocspStatus, .unknown(reason: "Certificate data unavailable."))
+        XCTAssertNotNil(model.identities.first?.ocspCheckedAt)
+    }
+
+    @MainActor
     func testReimportedProfileReplacesSameUUIDInMemoryAndOnDisk() throws {
         let root = try temporaryDirectory()
         let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
