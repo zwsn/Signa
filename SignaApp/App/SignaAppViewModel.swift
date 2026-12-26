@@ -268,7 +268,7 @@ public final class SignaAppViewModel {
             deviceUDIDProvider: { udidBox.get() }
         )
 
-        let loaded: SignaStateStore.LoadedState?
+        let loaded: SignaStateStore.Snapshot?
         do {
             loaded = try stateStore?.load(keychainStore: keychainStore)
             self.stateStore = stateStore
@@ -536,7 +536,11 @@ public final class SignaAppViewModel {
 
     private func persistState() {
         guard !isRestoringState, let stateStore else { return }
-        stateStore.save(
+        stateStore.save(stateSnapshot)
+    }
+
+    private var stateSnapshot: SignaStateStore.Snapshot {
+        SignaStateStore.Snapshot(
             customManifestWorkerURLString: customManifestWorkerURLString,
             defaultCompression: defaultCompression,
             defaultSigningOptions: defaultSigningOptions,

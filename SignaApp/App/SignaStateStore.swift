@@ -5,7 +5,7 @@ import SignaCore
 /// Sandbox-safe local persistence storing metadata relative to `Application Support/Signa/`.
 /// Versions 1 and 2 use fingerprint-only accounts. Version 3 adds material generations.
 /// Never writes absolute sandbox container paths and never stores `.p12` bytes or passwords.
-/// All encoding and disk writes execute off the main thread on a serial debounced queue.
+/// Writes are serialized. Ordinary updates debounce; credential changes wait for the commit.
 final class SignaStateStore: @unchecked Sendable {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.signa.app", category: "StateStore")
     enum LoadError: Error { case unsupportedSchema }
@@ -13,7 +13,7 @@ final class SignaStateStore: @unchecked Sendable {
     let documentsDirectory: URL
     private let ioQueue = DispatchQueue(label: "org.signa.state-store", qos: .utility)
     private let lock = NSLock()
-    private var pendingSnapshot: SaveSnapshot?
+    private var pendingSnapshot: Snapshot?
     private var pendingDownloads: [UUID: PendingIPADownload] = [:]
     private var scheduledWorkItem: DispatchWorkItem?
     private static let debounceInterval: TimeInterval = 0.15
@@ -22,19 +22,19 @@ final class SignaStateStore: @unchecked Sendable {
     private var iconsDirectory: URL { baseDirectory.appendingPathComponent("Icons", isDirectory: true) }
     private var profilesDirectory: URL { baseDirectory.appendingPathComponent("Profiles", isDirectory: true) }
 
-    private struct SaveSnapshot: Sendable {
+    struct Snapshot: Sendable {
         let customManifestWorkerURLString: String
         let defaultCompression: SigningCompressionMode
         let defaultSigningOptions: SigningOptions
         let languagePreference: AppLanguagePreference
-        let knownDeviceUDID: String?
-        let boundOrderUDID: String?
+        var knownDeviceUDID: String?
+        var boundOrderUDID: String?
         let hasCompletedOnboarding: Bool
         let didSeedOfficialSource: Bool
-        let selectedIdentityID: String?
-        let selectedProfileUUID: String?
+        var selectedIdentityID: String?
+        var selectedProfileUUID: String?
         let apps: [ImportedAppItem]
-        let identities: [CertificateIdentity]
+        var identities: [CertificateIdentity]
         let sources: [SubscribedSource]
     }
 
@@ -62,24 +62,8 @@ final class SignaStateStore: @unchecked Sendable {
         }
     }
 
-    struct LoadedState {
-        let customManifestWorkerURLString: String
-        let defaultCompression: SigningCompressionMode
-        let defaultSigningOptions: SigningOptions
-        let languagePreference: AppLanguagePreference
-        let knownDeviceUDID: String?
-        let boundOrderUDID: String?
-        let hasCompletedOnboarding: Bool
-        let didSeedOfficialSource: Bool
-        let selectedIdentityID: String?
-        let selectedProfileUUID: String?
-        let apps: [ImportedAppItem]
-        let identities: [CertificateIdentity]
-        let sources: [SubscribedSource]
-    }
-
     /// Only a genuinely missing file permits first-launch initialization.
-    func load(keychainStore: KeychainStoreProtocol) throws -> LoadedState? {
+    func load(keychainStore: KeychainStoreProtocol) throws -> Snapshot? {
         let data: Data
         do {
             data = try Data(contentsOf: stateFileURL)
@@ -180,7 +164,7 @@ final class SignaStateStore: @unchecked Sendable {
             inferredOnboardingComplete = !restoredIdentities.isEmpty || !restoredApps.isEmpty || !restoredSources.isEmpty
         }
 
-        return LoadedState(
+        return Snapshot(
             customManifestWorkerURLString: customWorker,
             defaultCompression: persisted.defaultCompression,
             defaultSigningOptions: persisted.defaultSigningOptions ?? SigningOptions(),
@@ -197,37 +181,7 @@ final class SignaStateStore: @unchecked Sendable {
         )
     }
 
-    func save(
-        customManifestWorkerURLString: String,
-        defaultCompression: SigningCompressionMode,
-        defaultSigningOptions: SigningOptions = SigningOptions(),
-        languagePreference: AppLanguagePreference,
-        knownDeviceUDID: String?,
-        boundOrderUDID: String?,
-        hasCompletedOnboarding: Bool,
-        didSeedOfficialSource: Bool = false,
-        selectedIdentityID: String?,
-        selectedProfileUUID: String?,
-        apps: [ImportedAppItem],
-        identities: [CertificateIdentity],
-        sources: [SubscribedSource]
-    ) {
-        let snapshot = SaveSnapshot(
-            customManifestWorkerURLString: customManifestWorkerURLString,
-            defaultCompression: defaultCompression,
-            defaultSigningOptions: defaultSigningOptions,
-            languagePreference: languagePreference,
-            knownDeviceUDID: knownDeviceUDID,
-            boundOrderUDID: boundOrderUDID,
-            hasCompletedOnboarding: hasCompletedOnboarding,
-            didSeedOfficialSource: didSeedOfficialSource,
-            selectedIdentityID: selectedIdentityID,
-            selectedProfileUUID: selectedProfileUUID,
-            apps: apps,
-            identities: identities,
-            sources: sources
-        )
-
+    func save(_ snapshot: Snapshot) {
         lock.lock()
         pendingSnapshot = snapshot
         scheduledWorkItem?.cancel()
@@ -286,10 +240,29 @@ final class SignaStateStore: @unchecked Sendable {
         lock.unlock()
 
         guard let snapshot else { return }
-        writeSnapshot(snapshot, downloads: downloads)
+        do {
+            try writeSnapshot(snapshot, downloads: downloads)
+        } catch {
+            Self.logger.error("Could not save app state; preserving the previous snapshot.")
+        }
     }
 
-    private func writeSnapshot(_ snapshot: SaveSnapshot, downloads: [UUID: PendingIPADownload]) {
+    /// A certificate import may retire the old material only after this exact
+    /// snapshot wins the atomic rename. A failed write must not cancel older saves.
+    func commitCertificateChange(_ snapshot: Snapshot) throws {
+        try ioQueue.sync {
+            let (scheduled, downloads) = lock.withLock { (scheduledWorkItem, pendingDownloads) }
+            try writeSnapshot(snapshot, downloads: downloads)
+            lock.withLock {
+                guard scheduledWorkItem === scheduled else { return }
+                scheduledWorkItem?.cancel()
+                scheduledWorkItem = nil
+                pendingSnapshot = nil
+            }
+        }
+    }
+
+    private func writeSnapshot(_ snapshot: Snapshot, downloads: [UUID: PendingIPADownload]) throws {
         let fm = FileManager.default
         try? fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
 
@@ -387,19 +360,15 @@ final class SignaStateStore: @unchecked Sendable {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        do {
-            let encoded = try encoder.encode(payload)
-            try encoded.write(to: stateFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            if !downloads.isEmpty {
-                for record in appRecords {
-                    guard let transfer = downloads[record.id], !record.isSigned,
-                          record.relativeIPAPath == "Documents/\(transfer.relativePath)" else { continue }
-                    transfer.acknowledge()
-                    _ = lock.withLock { pendingDownloads.removeValue(forKey: record.id) }
-                }
+        let encoded = try encoder.encode(payload)
+        try encoded.write(to: stateFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if !downloads.isEmpty {
+            for record in appRecords {
+                guard let transfer = downloads[record.id], !record.isSigned,
+                      record.relativeIPAPath == "Documents/\(transfer.relativePath)" else { continue }
+                transfer.acknowledge()
+                _ = lock.withLock { pendingDownloads.removeValue(forKey: record.id) }
             }
-        } catch {
-            Self.logger.error("Could not save app state; preserving the previous snapshot.")
         }
     }
 

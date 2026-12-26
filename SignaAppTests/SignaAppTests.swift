@@ -20,12 +20,13 @@ final class SignaAppTests: XCTestCase {
     }
 
     func saveSnapshot(to store: SignaStateStore, identities: [CertificateIdentity] = [], apps: [ImportedAppItem] = []) {
-        store.save(
-            customManifestWorkerURLString: "", defaultCompression: .fastLocalOTA, languagePreference: .system,
+        store.save(.init(
+            customManifestWorkerURLString: "", defaultCompression: .fastLocalOTA,
+            defaultSigningOptions: SigningOptions(), languagePreference: .system,
             knownDeviceUDID: nil, boundOrderUDID: nil, hasCompletedOnboarding: true, didSeedOfficialSource: true,
             selectedIdentityID: identities.first?.id, selectedProfileUUID: nil,
             apps: apps, identities: identities, sources: []
-        )
+        ))
         store.flushSync()
     }
 
@@ -44,6 +45,29 @@ final class SignaAppTests: XCTestCase {
         XCTAssertTrue(restored.hasCompletedOnboarding)
         XCTAssertEqual(restored.apps.first?.id, item.id)
         XCTAssertEqual(restored.apps.first?.ipaURL, url)
+    }
+
+    func testCertificateCommitSupersedesDebounceOnlyAfterDurableWrite() throws {
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let keys = InMemoryKeychainStore()
+        saveSnapshot(to: store)
+        let original = try XCTUnwrap(store.load(keychainStore: keys))
+        var changed = original
+        changed.selectedIdentityID = "changed"
+        store.save(original)
+        try store.commitCertificateChange(changed)
+        store.flushSync()
+        XCTAssertEqual(try store.load(keychainStore: keys)?.selectedIdentityID, "changed")
+
+        let url = root.appendingPathComponent("state-v1.json")
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        store.save(changed)
+        XCTAssertThrowsError(try store.commitCertificateChange(original))
+        try FileManager.default.removeItem(at: url)
+        store.flushSync()
+        XCTAssertEqual(try store.load(keychainStore: keys)?.selectedIdentityID, "changed")
     }
 
     func testMixedStorageRootsKeepPrivateIconsAcrossRepeatedSavesAndMigration() throws {
