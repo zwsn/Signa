@@ -917,18 +917,30 @@ public final class SignaAppViewModel {
         )
     }
 
-    public func removeIdentity(id: String) {
-        guard let idx = identities.firstIndex(where: { $0.id == id }) else { return }
-        let removed = identities.remove(at: idx)
-        try? keychainStore.deleteSecret(account: "\(removed.sha256Fingerprint).p12")
-        try? keychainStore.deleteSecret(account: "\(removed.sha256Fingerprint).password")
-        if let profilesDir = try? managedProfilesDirectory(for: removed.sha256Fingerprint) {
-            try? FileManager.default.removeItem(at: profilesDir)
+    @discardableResult
+    public func removeIdentity(id: String) -> Bool {
+        guard let idx = identities.firstIndex(where: { $0.id == id }) else { return false }
+        lastBannerError = nil
+        do {
+            let directory = try managedProfilesDirectory(for: id, create: false)
+            try keychainStore.deleteSecret(account: "\(id).p12")
+            try keychainStore.deleteSecret(account: "\(id).password")
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch CocoaError.fileNoSuchFile {
+                // The identity may have no profiles or this may be a retry.
+            }
+        } catch {
+            // Keychain deletion is idempotent. Keep the selection and record for retry.
+            lastBannerError = error.localizedDescription
+            return false
         }
+        identities.remove(at: idx)
         if selectedIdentityID == id {
             selectedIdentityID = identities.first?.id
             selectedProfileUUID = identities.first?.defaultProfileUUID ?? identities.first?.profiles.first?.uuid
         }
+        return true
     }
 
     @discardableResult
@@ -1121,15 +1133,18 @@ public final class SignaAppViewModel {
         return identity
     }
 
-    private func managedProfilesDirectory(for fingerprint: String) throws -> URL {
-        let base = try FileManager.default.url(
+    private func managedProfilesDirectory(for fingerprint: String, create: Bool = true) throws -> URL {
+        guard ProvisioningProfile.isSafeStorageUUID(fingerprint) else {
+            throw CertificateImportError.unsafeProfileUUID(fingerprint)
+        }
+        let base = try stateStore?.baseDirectory ?? FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
-            create: true
-        )
-        let dir = base.appendingPathComponent("Signa/Profiles/\(fingerprint)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            create: create
+        ).appendingPathComponent("Signa", isDirectory: true)
+        let dir = base.appendingPathComponent("Profiles/\(fingerprint)", isDirectory: true)
+        if create { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         return dir
     }
 

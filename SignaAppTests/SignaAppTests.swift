@@ -118,6 +118,49 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedCertificateDeletionCanBeRetriedWithoutLosingSelection() throws {
+        struct FailOnce: KeychainStoreProtocol {
+            let store = InMemoryKeychainStore()
+            func loadSecret(account: String) throws -> Data? { try store.loadSecret(account: account) }
+            func saveSecret(_ data: Data, account: String) throws { try store.saveSecret(data, account: account) }
+            func deleteSecret(account: String) throws {
+                if try store.loadSecret(account: "busy") != nil {
+                    try store.deleteSecret(account: "busy")
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                try store.deleteSecret(account: account)
+            }
+        }
+        let root = try temporaryDirectory()
+        let keys = FailOnce()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        let identity = try XCTUnwrap(SignaAppViewModel.preview.selectedIdentity)
+        let dir = root.appendingPathComponent("Profiles/\(identity.id)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try keys.saveSecret(Data([1]), account: "\(identity.id).p12")
+        try keys.saveSecret(Data([2]), account: "\(identity.id).password")
+        try keys.saveSecret(Data([3]), account: "busy")
+        model.identities = [identity]
+        model.selectedIdentityID = identity.id
+        XCTAssertFalse(model.removeIdentity(id: identity.id))
+        XCTAssertNotNil(model.lastBannerError)
+        XCTAssertEqual(model.selectedIdentityID, identity.id)
+        XCTAssertEqual(model.identities, [identity])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+        XCTAssertTrue(model.removeIdentity(id: identity.id))
+        XCTAssertNil(model.lastBannerError)
+        XCTAssertNil(model.selectedIdentityID)
+        XCTAssertTrue(model.identities.isEmpty)
+        XCTAssertNil(try keys.loadSecret(account: "\(identity.id).p12"))
+        XCTAssertNil(try keys.loadSecret(account: "\(identity.id).password"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        model.identities = [identity]
+        XCTAssertTrue(model.removeIdentity(id: identity.id), "Already absent items should not prevent retry")
+        model.flushPersistence()
+    }
+
+    @MainActor
     func testSignedInstallRejectsChangedSizeAndNewerModificationDate() async throws {
         let root = try temporaryDirectory()
         let url = root.appendingPathComponent("signed.ipa")
