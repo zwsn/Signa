@@ -393,7 +393,7 @@ public enum UniversalSourceParser {
             var resolvedDate: String?
             var resolvedSize: Int64?
             var resolvedDesc: String?
-            var resolvedDownloadRaw: String?
+            let downloadURL: URL
             var resolvedMinOS: String?
             var parsedVersions: [SourceAppVersion] = []
 
@@ -424,15 +424,26 @@ public enum UniversalSourceParser {
                         )
                     )
                 }
-                if let latest = versions.first {
-                    resolvedVersion = sanitizePlainText(latest["version"] as? String)
-                    resolvedDate = sanitizePlainText(latest["date"] as? String)
-                    resolvedSize = int64Value(latest["size"])
-                    resolvedDesc = sanitizePlainText(latest["localizedDescription"] as? String)
-                    resolvedMinOS = sanitizePlainText(latest["minOSVersion"] as? String)
-                    resolvedDownloadRaw = (latest["downloadURL"] as? String) ?? (latest["down"] as? String)
+                guard let latest = parsedVersions.first else {
+                    skippedReasons.append("\(name): no usable HTTPS download URL")
+                    continue
                 }
+                resolvedVersion = latest.version
+                resolvedDate = latest.date
+                resolvedSize = latest.sizeBytes
+                resolvedDesc = latest.localizedDescription
+                resolvedMinOS = latest.minOSVersion
+                downloadURL = latest.downloadURL
             } else {
+                guard let raw = (item["downloadURL"] as? String) ?? (item["down"] as? String), !raw.isEmpty else {
+                    skippedReasons.append("\(name): missing download URL")
+                    continue
+                }
+                guard let verified = try? validateHTTPSURL(raw) else {
+                    skippedReasons.append("\(name): non-HTTPS or invalid download URL")
+                    continue
+                }
+                downloadURL = verified
                 resolvedVersion = sanitizePlainText(item["version"] as? String)
                 resolvedDate = sanitizePlainText(
                     (item["versionDate"] as? String) ?? (item["date"] as? String)
@@ -440,23 +451,6 @@ public enum UniversalSourceParser {
                 resolvedSize = int64Value(item["size"])
                 resolvedDesc = sanitizePlainText(item["versionDescription"] as? String)
                 resolvedMinOS = sanitizePlainText(item["minOSVersion"] as? String)
-                resolvedDownloadRaw = (item["downloadURL"] as? String) ?? (item["down"] as? String)
-            }
-
-            guard let downloadRaw = resolvedDownloadRaw, !downloadRaw.isEmpty else {
-                skippedReasons.append("\(name): missing download URL")
-                continue
-            }
-
-            let downloadURL: URL
-            do {
-                downloadURL = try validateHTTPSURL(downloadRaw)
-            } catch {
-                skippedReasons.append("\(name): non-HTTPS or invalid download URL")
-                continue
-            }
-
-            if parsedVersions.isEmpty {
                 parsedVersions = [
                     SourceAppVersion(
                         version: resolvedVersion ?? "1.0",

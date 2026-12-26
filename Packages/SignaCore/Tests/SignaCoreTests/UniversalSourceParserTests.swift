@@ -3,6 +3,36 @@ import XCTest
 @testable import SignaCore
 
 final class UniversalSourceParserTests: XCTestCase {
+    func testDefaultVersionUsesFirstUsableDownloadAndItsMetadata() throws {
+        let json = """
+        {"apps":[
+          {"name":"Demo","bundleIdentifier":"demo.app","versions":[
+            {"version":"4","downloadURL":"http://demo.example/4.ipa"},
+            {"version":"3"},
+            {"version":"2","buildVersion":"28","date":"2026-12-10","size":123,
+             "minOSVersion":"17","localizedDescription":"<b>Stable</b>","down":"https://demo.example/2.ipa"},
+            {"version":"1","downloadURL":"https://demo.example/1.ipa"}]},
+          {"name":"Unavailable","bundleIdentifier":"other.app","versions":[{"version":"1"}]}
+        ]}
+        """
+        let feed = try UniversalSourceParser.parse(
+            data: Data(json.utf8), sourceURL: URL(string: "https://demo.example/feed")!
+        )
+        let entry = try XCTUnwrap(feed.apps.first)
+        XCTAssertEqual(feed.apps.count, 1)
+        XCTAssertEqual(entry.versions.map(\.version), ["2", "1"])
+        XCTAssertEqual(entry.downloadURL, entry.versions.first?.downloadURL)
+        XCTAssertEqual(entry.version, "2")
+        XCTAssertEqual(entry.versionDate, "2026-12-10")
+        XCTAssertEqual(entry.sizeBytes, 123)
+        XCTAssertEqual(entry.minOSVersion, "17")
+        XCTAssertEqual(entry.versionDescription, "Stable")
+        guard case .partial(let skipped, _) = feed.compatibility else {
+            return XCTFail("The entry without a usable version must still be skipped")
+        }
+        XCTAssertEqual(skipped, 1)
+    }
+
     func testParsesAltStoreV2FeedAndStripsHTML() throws {
         let json = """
         {
