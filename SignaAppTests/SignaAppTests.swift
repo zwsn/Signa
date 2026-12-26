@@ -400,6 +400,32 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testSourceSearchPreservesFeedOrderAndMatchesWholeHosts() throws {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        let data = Data("""
+        {"apps":[
+          {"name":"One","bundleIdentifier":"tools.first","version":"1","downloadURL":"https://cdn.example/a.ipa"},
+          {"name":"Two","bundleIdentifier":"other.second","version":"2","downloadURL":"https://cdn.example/b.ipa"}
+        ]}
+        """.utf8)
+        for host in ["stable.example", "canary.example"] {
+            let feed = try UniversalSourceParser.parse(data: data, sourceURL: URL(string: "https://\(host)/feed")!)
+            model.subscribe(to: feed)
+            if model.sources.count == 1 { XCTAssertTrue(model.sourceConflicts.isEmpty) }
+        }
+        XCTAssertEqual(model.sourceConflicts.count, 2)
+        XCTAssertEqual(model.searchableSourceApps.map(\.name), ["One", "Two", "One", "Two"])
+        model.sourceSearchQuery = "  CANARY  "
+        XCTAssertEqual(model.searchableSourceApps.map(\.sourceHostname), ["canary.example", "canary.example"])
+        for query in ["Tools", "one"] {
+            model.sourceSearchQuery = query
+            XCTAssertEqual(model.searchableSourceApps.map(\.sourceHostname), ["stable.example", "canary.example"])
+        }
+        model.sourceSearchQuery = "absent"
+        XCTAssertTrue(model.searchableSourceApps.isEmpty)
+    }
+
+    @MainActor
     func testUpdatesMatchTheExactFeedAndIgnoreSignedOrUnrelatedCopies() throws {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         let data = Data(#"{"apps":[{"name":"Demo","bundleIdentifier":"demo.app","version":"10","downloadURL":"https://cdn.example/demo.ipa"}]}"#.utf8)

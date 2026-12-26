@@ -8,29 +8,41 @@ public enum AddSourceOutcome: Equatable, Sendable {
 
 extension SignaAppViewModel {
     public var sourceConflicts: [String: [SourceAppCandidate]] {
+        guard sources.count > 1 else { return [:] }
         let parsedFeeds = sources.compactMap(\.feed)
+        guard parsedFeeds.count > 1 else { return [:] }
         return SourceConflictDetector.findConflicts(in: parsedFeeds)
     }
 
     public var searchableSourceApps: [SourceAppEntry] {
-        let allApps = sources.compactMap(\.feed).flatMap(\.apps)
         let query = sourceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return allApps }
-        return allApps.filter {
-            $0.name.lowercased().contains(query)
-                || $0.bundleIdentifier.lowercased().contains(query)
-                || $0.sourceHostname.lowercased().contains(query)
+        var results = [SourceAppEntry]()
+        for source in sources {
+            guard let entries = source.feed?.apps, !entries.isEmpty else { continue }
+            if query.isEmpty {
+                if results.isEmpty { results = entries } else { results.append(contentsOf: entries) }
+            } else if source.hostname.lowercased().contains(query) {
+                results.append(contentsOf: entries)
+            } else {
+                for entry in entries where entry.name.lowercased().contains(query)
+                    || entry.bundleIdentifier.lowercased().contains(query) {
+                    results.append(entry)
+                }
+            }
         }
+        return results
     }
 
     public var availableUpdates: [(entry: SourceAppEntry, existing: ImportedAppItem)] {
-        guard !apps.isEmpty else { return [] }
+        let library = apps
+        guard !library.isEmpty else { return [] }
         var seen = Set<UUID>()
         var results: [(SourceAppEntry, ImportedAppItem)] = []
         for source in sources {
-            guard let appsInFeed = source.feed?.apps else { continue }
+            guard let appsInFeed = source.feed?.apps, !appsInFeed.isEmpty,
+                  library.contains(where: { !$0.isSigned && $0.sourceURL == source.feedURL }) else { continue }
             for entry in appsInFeed {
-                if case .updateAvailable(let existing) = libraryMatch(for: entry),
+                if case .updateAvailable(let existing) = Self.libraryMatch(for: entry, in: library),
                    seen.insert(existing.id).inserted {
                     results.append((entry, existing))
                 }
@@ -40,7 +52,10 @@ extension SignaAppViewModel {
     }
 
     public func libraryMatch(for entry: SourceAppEntry) -> SourceLibraryMatch {
-        let library = apps
+        Self.libraryMatch(for: entry, in: apps)
+    }
+
+    private static func libraryMatch(for entry: SourceAppEntry, in library: [ImportedAppItem]) -> SourceLibraryMatch {
         guard !library.isEmpty else { return .notDownloaded }
         let bundleID = entry.bundleIdentifier.lowercased()
         var olderIndex: Int?
