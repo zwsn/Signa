@@ -558,15 +558,14 @@ public final class SignaAppViewModel {
     }
 
     public var availableUpdates: [(entry: SourceAppEntry, existing: ImportedAppItem)] {
-        var seen = Set<String>()
+        guard !apps.isEmpty else { return [] }
+        var seen = Set<UUID>()
         var results: [(SourceAppEntry, ImportedAppItem)] = []
         for source in sources {
             guard let appsInFeed = source.feed?.apps else { continue }
             for entry in appsInFeed {
-                let dedupeKey = "\(entry.sourceHostname)::\(entry.bundleIdentifier)"
-                guard !seen.contains(dedupeKey) else { continue }
-                if case .updateAvailable(let existing) = libraryMatch(for: entry) {
-                    seen.insert(dedupeKey)
+                if case .updateAvailable(let existing) = libraryMatch(for: entry),
+                   seen.insert(existing.id).inserted {
                     results.append((entry, existing))
                 }
             }
@@ -575,23 +574,28 @@ public final class SignaAppViewModel {
     }
 
     public func libraryMatch(for entry: SourceAppEntry) -> SourceLibraryMatch {
-        let sameOrigin = apps.filter {
-            !$0.isSigned
-                && $0.bundleIdentifier.lowercased() == entry.bundleIdentifier.lowercased()
-                && $0.sourceHostname?.lowercased() == entry.sourceHostname.lowercased()
-        }
-        if let existing = sameOrigin.first {
-            let localVer = existing.sourceVersion ?? existing.version
-            if entry.version.compare(localVer, options: .numeric) == .orderedDescending {
-                return .updateAvailable(existing: existing)
+        let library = apps
+        guard !library.isEmpty else { return .notDownloaded }
+        let bundleID = entry.bundleIdentifier.lowercased()
+        var olderIndex: Int?
+        var manualIndex: Int?
+        for (index, item) in library.enumerated() where !item.isSigned {
+            guard item.bundleIdentifier.lowercased() == bundleID else { continue }
+            guard let origin = item.sourceURL else {
+                // A file or direct URL has no proven feed. It can be opened, not auto-updated.
+                if manualIndex == nil { manualIndex = index }
+                continue
             }
-            return .inLibrary(existing)
+            guard origin == entry.sourceURL else { continue }
+            let version = item.sourceVersion ?? item.version
+            if entry.version.compare(version, options: .numeric) != .orderedDescending {
+                return .inLibrary(item)
+            }
+            // A more recent manual downgrade must not hide an already present current copy.
+            if olderIndex == nil { olderIndex = index }
         }
-        if let anyMatch = apps.first(where: {
-            !$0.isSigned && $0.bundleIdentifier.lowercased() == entry.bundleIdentifier.lowercased()
-        }) {
-            return .inLibrary(anyMatch)
-        }
+        if let olderIndex { return .updateAvailable(existing: library[olderIndex]) }
+        if let manualIndex { return .inLibrary(library[manualIndex]) }
         return .notDownloaded
     }
 
@@ -866,14 +870,10 @@ public final class SignaAppViewModel {
 
     @discardableResult
     public func downloadAppFromSource(_ entry: SourceAppEntry) async throws -> ImportedAppItem {
-        let imported = try await importIPA(from: entry.downloadURL)
-        if let idx = apps.firstIndex(where: { $0.id == imported.id }) {
-            apps[idx].sourceHostname = entry.sourceHostname
-            apps[idx].sourceURL = entry.sourceURL
-            apps[idx].sourceVersion = entry.version
-            return apps[idx]
-        }
-        return imported
+        try await importIPA(
+            from: entry.downloadURL,
+            sourceMetadata: (hostname: entry.sourceHostname, sourceURL: entry.sourceURL, version: entry.version)
+        )
     }
 
     @discardableResult

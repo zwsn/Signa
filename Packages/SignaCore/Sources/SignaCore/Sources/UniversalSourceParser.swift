@@ -113,7 +113,7 @@ public struct SourceAppPermissions: Sendable, Equatable, Codable {
 }
 
 public struct SourceAppEntry: Identifiable, Sendable, Equatable {
-    public var id: String { "\(sourceHostname)::\(bundleIdentifier)::\(version)" }
+    public var id: String { "\(sourceURL.absoluteString)::\(bundleIdentifier)::\(version)" }
     public let name: String
     public let bundleIdentifier: String
     public let version: String
@@ -639,7 +639,7 @@ public enum UniversalSourceParser {
 }
 
 public enum SourceConflictDetector {
-    /// Returns every `bundleIdentifier` offered by more than one distinct source hostname.
+    /// Different feeds (including separate channels on one host) are distinct origins.
     public static func findConflicts(in feeds: [ParsedSourceFeed]) -> [String: [SourceAppCandidate]] {
         var grouped: [String: [SourceAppCandidate]] = [:]
         for feed in feeds {
@@ -656,7 +656,8 @@ public enum SourceConflictDetector {
             }
         }
         return grouped.filter { _, candidates in
-            Set(candidates.map(\.sourceHostname)).count > 1
+            guard candidates.count > 1, let first = candidates.first else { return false }
+            return candidates.dropFirst().contains { $0.entry.sourceURL != first.entry.sourceURL }
         }
     }
 }

@@ -379,6 +379,46 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testUpdatesMatchTheExactFeedAndIgnoreSignedOrUnrelatedCopies() throws {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        let data = Data(#"{"apps":[{"name":"Demo","bundleIdentifier":"demo.app","version":"10","downloadURL":"https://cdn.example/demo.ipa"}]}"#.utf8)
+        model.sources = try ["a", "b"].map { name in
+            let url = URL(string: "https://demo.example/\(name)")!
+            return SubscribedSource(
+                feedURL: url, hostname: "demo.example", name: name,
+                feed: try UniversalSourceParser.parse(data: data, sourceURL: url)
+            )
+        }
+        let first = try XCTUnwrap(model.sources[0].feed?.apps.first)
+        let second = try XCTUnwrap(model.sources[1].feed?.apps.first)
+        func local(_ source: SourceAppEntry, _ version: String, signed: Bool = false) -> ImportedAppItem {
+            ImportedAppItem(
+                displayName: "Demo", bundleIdentifier: "DEMO.app", version: version, fileSizeBytes: 1,
+                ipaURL: URL(fileURLWithPath: "/demo.ipa"), isSigned: signed, sourceHostname: source.sourceHostname,
+                sourceURL: source.sourceURL, sourceVersion: version
+            )
+        }
+        let a = local(first, "9")
+        let b = local(second, "8")
+        model.apps = [local(second, "10", signed: true), a]
+        XCTAssertEqual(model.libraryMatch(for: first), .updateAvailable(existing: a))
+        XCTAssertEqual(model.libraryMatch(for: second), .notDownloaded)
+        model.apps.insert(b, at: 0)
+        XCTAssertEqual(model.availableUpdates.map(\.existing.id), [a.id, b.id])
+        let current = local(first, "10")
+        model.apps.append(current)
+        XCTAssertEqual(model.libraryMatch(for: first), .inLibrary(current))
+        XCTAssertEqual(model.availableUpdates.map(\.existing.id), [b.id])
+        var manual = a
+        manual.sourceURL = nil
+        manual.sourceHostname = nil
+        manual.sourceVersion = nil
+        model.apps = [manual]
+        XCTAssertEqual(model.libraryMatch(for: first), .inLibrary(manual))
+        XCTAssertTrue(model.availableUpdates.isEmpty)
+    }
+
+    @MainActor
     func testInjectedModelDoesNotSeedOrRefreshRealSources() {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         XCTAssertTrue(model.sources.isEmpty)

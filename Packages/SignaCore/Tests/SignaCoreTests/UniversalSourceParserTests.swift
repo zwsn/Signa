@@ -3,6 +3,17 @@ import XCTest
 @testable import SignaCore
 
 final class UniversalSourceParserTests: XCTestCase {
+    func testFeedIdentityIncludesTheEndpointNotJustTheHostname() throws {
+        let data = Data(#"{"apps":[{"name":"Demo","bundleIdentifier":"demo.app","version":"2","downloadURL":"https://cdn.example/demo.ipa"}]}"#.utf8)
+        let feeds = try ["stable", "beta"].map {
+            try UniversalSourceParser.parse(data: data, sourceURL: URL(string: "https://demo.example/list?channel=\($0)")!)
+        }
+        let entries = try feeds.map { try XCTUnwrap($0.apps.first) }
+        XCTAssertNotEqual(entries[0].id, entries[1].id)
+        XCTAssertTrue(SourceConflictDetector.findConflicts(in: [feeds[0], feeds[0]]).isEmpty)
+        XCTAssertEqual(SourceConflictDetector.findConflicts(in: feeds)["demo.app"]?.map(\.entry), entries)
+    }
+
     func testDefaultVersionUsesFirstUsableDownloadAndItsMetadata() throws {
         let json = """
         {"apps":[
