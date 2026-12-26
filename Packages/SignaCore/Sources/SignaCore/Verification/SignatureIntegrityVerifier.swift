@@ -89,13 +89,8 @@ public enum SignatureIntegrityVerifier {
         }
 
         // 1. Parse main Info.plist
-        let infoData = BundleEntry.regularFile(named: "Info.plist", inside: appBundleURL)
-            .flatMap { try? Data(contentsOf: $0) }
-        let mainInfo = infoData
-            .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
-        let mainBundleID = mainInfo?["CFBundleIdentifier"] as? String
-        let mainExecutableName = mainInfo?["CFBundleExecutable"] as? String
-        let mainExecutable = mainExecutableName.flatMap { BundleEntry.regularFile(named: $0, inside: appBundleURL) }
+        let main = SignedBundleMetadata(in: appBundleURL)
+        let mainBundleID = main.identifier
 
         // 2. Embedded provisioning profile (primary defense against 0xe8008015)
         var parsedProfile: ProvisioningProfile?
@@ -153,31 +148,7 @@ public enum SignatureIntegrityVerifier {
         }
 
         // 4. Match signed bundle metadata against the executable's CodeDirectory.
-        let codeSignatureOutcome: VerificationCheckOutcome
-        if let resources = BundleEntry.codeResources(in: appBundleURL) {
-            if let executable = mainExecutable, let infoData, let identifier = mainBundleID,
-               !identifier.isEmpty {
-                let matches = MachOSignatureInspector.matchesBundleMetadata(
-                    at: executable, identifier: identifier, info: infoData, resourcesURL: resources
-                )
-                codeSignatureOutcome = matches
-                    ? .passed(detail: "CodeResources & LC_CODE_SIGNATURE present")
-                    : .failed(
-                        reason: "The executable signature is missing, malformed or does not match the bundle metadata.",
-                        repair: "Re-sign the app to regenerate the signature and bundle seal."
-                    )
-            } else {
-                codeSignatureOutcome = .failed(
-                    reason: "The signed app is missing valid bundle metadata or its main executable.",
-                    repair: "Verify the source IPA is intact and re-import it."
-                )
-            }
-        } else {
-            codeSignatureOutcome = .failed(
-                reason: "_CodeSignature/CodeResources is missing.",
-                repair: "Re-run signing so the bundle seal is generated."
-            )
-        }
+        let codeSignatureOutcome = main.signatureOutcome
 
         // 5. Profile validity (expiration + OCSP revocation status)
         let validityOutcome: VerificationCheckOutcome
@@ -221,7 +192,7 @@ public enum SignatureIntegrityVerifier {
                     // Explicit Full-Entitlement profiles intentionally allow any Info.plist CFBundleIdentifier
                     // (enabling cloning & multi-install) as long as the Mach-O CodeSignature entitlements
                     // keep the profile's own explicit application-identifier.
-                    let signedAppID = mainExecutable.flatMap {
+                    let signedAppID = main.executable.flatMap {
                         MachOSignatureInspector.embeddedEntitlementsPlist(at: $0)?["application-identifier"] as? String
                     }
                     if let signedAppID, !signedAppID.isEmpty, signedAppID != profile.applicationIdentifier {
@@ -255,6 +226,7 @@ public enum SignatureIntegrityVerifier {
                     repair: "Remove the extensions and Watch apps or switch to a matching Wildcard profile and re-sign."
                 )
             } else {
+                let team = expectedTeamID.flatMap { $0.isEmpty ? nil : $0 } ?? profile.primaryTeamID
                 var broken: String?
                 for ext in remainingExtensions {
                     let extURL = appBundleURL.appendingPathComponent(ext.relativePath, isDirectory: true)
@@ -275,8 +247,29 @@ public enum SignatureIntegrityVerifier {
                         broken = "Extension '\(ext.displayName)' Bundle ID (\(ext.bundleIdentifier)) must begin with '\(mainID).'."
                         break
                     }
-                    if let expectedTeamID, !expectedTeamID.isEmpty, !extProfile.teamIdentifiers.contains(expectedTeamID) {
+                    if let team, !extProfile.teamIdentifiers.contains(team) {
                         broken = "Extension '\(ext.displayName)' Team ID does not match main app Team ID."
+                        break
+                    }
+                    if signingCertSHA1 != nil || signingCertSHA256 != nil,
+                       !extProfile.matchesCertificate(sha1: signingCertSHA1, sha256: signingCertSHA256) {
+                        broken = "Extension '\(ext.displayName)' profile does not include the signing certificate."
+                        break
+                    }
+                    if extProfile.isExpired(asOf: now) {
+                        broken = "Extension '\(ext.displayName)' has an expired provisioning profile."
+                        break
+                    }
+                    // A paired Watch has a different device identifier from the phone.
+                    if ext.kind != .watchApp, let deviceUDID,
+                       !deviceUDID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       !extProfile.authorizes(deviceUDID: deviceUDID) {
+                        broken = "Extension '\(ext.displayName)' profile does not authorize this device."
+                        break
+                    }
+                    let metadata = SignedBundleMetadata(in: extURL)
+                    guard metadata.identifier == ext.bundleIdentifier, case .passed = metadata.signatureOutcome else {
+                        broken = "Extension '\(ext.displayName)' is missing a matching executable signature or bundle seal."
                         break
                     }
                 }
@@ -328,5 +321,50 @@ public enum SignatureIntegrityVerifier {
             VerificationCheck(kind: .extensionsIntegrity, outcome: extensionsOutcome),
             VerificationCheck(kind: .deviceEligibility, outcome: deviceOutcome),
         ])
+    }
+}
+
+/// A single interpretation of the app and retained extension signature inputs.
+private struct SignedBundleMetadata {
+    let identifier: String?
+    let executable: URL?
+    private let info: Data?
+    private let bundle: URL
+
+    init(in bundle: URL) {
+        self.bundle = bundle
+        let data = BundleEntry.regularFile(named: "Info.plist", inside: bundle)
+            .flatMap { try? Data(contentsOf: $0) }
+        info = data
+        let values = data.flatMap {
+            try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
+        }
+        identifier = values?["CFBundleIdentifier"] as? String
+        executable = (values?["CFBundleExecutable"] as? String)
+            .flatMap { BundleEntry.regularFile(named: $0, inside: bundle) }
+    }
+
+    var signatureOutcome: VerificationCheckOutcome {
+        guard let resources = BundleEntry.codeResources(in: bundle) else {
+            return .failed(
+                reason: "_CodeSignature/CodeResources is missing.",
+                repair: "Re-run signing so the bundle seal is generated."
+            )
+        }
+        guard let executable, let info, let identifier, !identifier.isEmpty else {
+            return .failed(
+                reason: "The signed app is missing valid bundle metadata or its main executable.",
+                repair: "Verify the source IPA is intact and re-import it."
+            )
+        }
+        guard MachOSignatureInspector.matchesBundleMetadata(
+            at: executable, identifier: identifier, info: info, resourcesURL: resources
+        ) else {
+            return .failed(
+                reason: "The executable signature is missing, malformed or does not match the bundle metadata.",
+                repair: "Re-sign the app to regenerate the signature and bundle seal."
+            )
+        }
+        return .passed(detail: "CodeResources & LC_CODE_SIGNATURE present")
     }
 }
