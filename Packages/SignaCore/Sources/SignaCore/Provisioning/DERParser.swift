@@ -4,6 +4,7 @@ import Foundation
 public enum DERError: LocalizedError, Equatable {
     case truncated
     case invalidLength
+    case invalidTag
     case unsupportedIndefiniteLength
     case unexpectedTag(expected: UInt8, actual: UInt8)
     case invalidOID
@@ -17,6 +18,8 @@ public enum DERError: LocalizedError, Equatable {
             "ASN.1 DER data is truncated."
         case .invalidLength:
             "ASN.1 DER length field is invalid."
+        case .invalidTag:
+            "ASN.1 DER tag is invalid or unsupported."
         case .unsupportedIndefiniteLength:
             "ASN.1 indefinite length encoding is not supported."
         case .unexpectedTag(let expected, let actual):
@@ -66,39 +69,25 @@ public struct DERNode: Sendable, Equatable {
         guard !value.isEmpty else {
             throw DERError.invalidOID
         }
-        let bytes = Array(value)
-        let first = Int(bytes[0])
         var arcs: [UInt64] = []
-        if first < 40 {
-            arcs.append(0)
-            arcs.append(UInt64(first))
-        } else if first < 80 {
-            arcs.append(1)
-            arcs.append(UInt64(first - 40))
-        } else {
-            arcs.append(2)
-            arcs.append(UInt64(first - 80))
-        }
-
-        var index = 1
-        while index < bytes.count {
-            var current: UInt64 = 0
-            var foundEnd = false
-            while index < bytes.count {
-                let byte = bytes[index]
-                index += 1
-                if current > (UInt64.max >> 7) {
-                    throw DERError.invalidOID
-                }
-                current = (current << 7) | UInt64(byte & 0x7F)
-                if (byte & 0x80) == 0 {
-                    foundEnd = true
-                    break
-                }
+        var current: UInt64 = 0
+        for byte in value {
+            guard !(current == 0 && byte == 0x80), current <= (UInt64.max >> 7) else {
+                throw DERError.invalidOID
             }
-            guard foundEnd else { throw DERError.invalidOID }
-            arcs.append(current)
+            current = (current << 7) | UInt64(byte & 0x7F)
+            guard byte & 0x80 == 0 else { continue }
+            if arcs.isEmpty {
+                // The first two arcs share one base-128 subidentifier, not necessarily one byte.
+                let first = min(current / 40, 2)
+                arcs.append(first)
+                arcs.append(current - first * 40)
+            } else {
+                arcs.append(current)
+            }
+            current = 0
         }
+        guard current == 0 else { throw DERError.invalidOID }
         return arcs.map(String.init).joined(separator: ".")
     }
 
@@ -142,10 +131,12 @@ public enum DERParser {
     }
 
     public static func parseNode(in data: Data, at start: Data.Index) throws -> (DERNode, Data.Index) {
-        guard start < data.endIndex else {
+        guard start >= data.startIndex, start < data.endIndex else {
             throw DERError.truncated
         }
         let tag = data[start]
+        // DERNode represents single-octet tags. Never consume a high-tag number as the length.
+        guard tag != 0, tag != 0x20, tag & 0x1F != 0x1F else { throw DERError.invalidTag }
         let lengthStart = data.index(after: start)
         guard lengthStart < data.endIndex else {
             throw DERError.truncated
@@ -171,6 +162,7 @@ public enum DERParser {
             }
             var len = 0
             var cursor = data.index(after: lengthStart)
+            guard data[cursor] != 0 else { throw DERError.invalidLength }
             while cursor < octetsEnd {
                 let byte = Int(data[cursor])
                 if len > (Int.max >> 8) {
@@ -179,13 +171,13 @@ public enum DERParser {
                 len = (len << 8) | byte
                 cursor = data.index(after: cursor)
             }
+            guard len >= 0x80 else { throw DERError.invalidLength }
             contentLength = len
             valueStart = octetsEnd
         }
 
-        guard let valueEnd = data.index(valueStart, offsetBy: contentLength, limitedBy: data.endIndex) else {
-            throw DERError.truncated
-        }
+        guard contentLength <= data.endIndex - valueStart else { throw DERError.truncated }
+        let valueEnd = valueStart + contentLength
         let value = data.subdata(in: valueStart..<valueEnd)
         let raw = data.subdata(in: start..<valueEnd)
         return (DERNode(tag: tag, value: value, raw: raw), valueEnd)
@@ -221,10 +213,15 @@ public enum DERParser {
     }
 
     public static func encodeOID(_ oid: String) -> Data {
-        let parts = oid.split(separator: ".").compactMap { UInt64($0) }
-        guard parts.count >= 2 else { return encodeTLV(tag: 0x06, content: Data()) }
-        var bytes: [UInt8] = [UInt8(parts[0] * 40 + parts[1])]
-        for arc in parts.dropFirst(2) {
+        let fields = oid.split(separator: ".", omittingEmptySubsequences: false)
+        var parts = fields.compactMap { UInt64($0) }
+        guard parts.count == fields.count, parts.count >= 2, parts[0] <= 2,
+              parts[0] == 2 || parts[1] < 40, parts[1] <= UInt64.max - parts[0] * 40 else {
+            return encodeTLV(tag: 0x06, content: Data())
+        }
+        parts[1] += parts[0] * 40
+        var bytes: [UInt8] = []
+        for arc in parts.dropFirst() {
             if arc == 0 {
                 bytes.append(0)
                 continue
