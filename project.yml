@@ -147,6 +147,12 @@ targets:
       - path: SignaApp/App/SignaSources.swift
       - path: SignaApp/App/BackgroundIPADownloadManager.swift
       - path: SignaApp/App/SignaLiveActivityController.swift
+      - path: SignaApp/UI/Signing/SigningDraft.swift
+      - path: SignaApp/UI/Signing/VerificationSummary.swift
+      - path: SignaApp/UI/Settings/InstallEndpoint.swift
+      - path: SignaApp/UI/Certificates/CertificatePresentation.swift
+      # CertificatePresentation also declares badges that reference these tokens.
+      - path: SignaApp/UI/Theme/SignaTheme.swift
     dependencies:
       - package: SignaCore
       - package: SignaEngine
