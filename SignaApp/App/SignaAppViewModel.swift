@@ -346,6 +346,8 @@ public final class SignaAppViewModel {
             do {
                 _ = try await self.indexBackgroundIPA(transfer, context: transfer.origin?.resolve(in: self.sources))
             } catch {
+                if let storage = try? ManagedIPAStorage(store: self.stateStore),
+                   transfer.retireIfEmpty(in: storage) { return }
                 Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.signa.app", category: "Downloads")
                     .error("Could not recover a pending IPA download.")
             }

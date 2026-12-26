@@ -275,6 +275,37 @@ extension SignaAppTests {
     }
 
     @MainActor
+    func testOnlyExpiredEmptyTicketsWithoutASystemTaskAreRetired() async throws {
+        let fixture = try downloadFixture()
+        let fm = FileManager.default
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        let (_, previous) = fixture.launch()
+        try previous.register(task, context: fixture.context)
+        let live = try XCTUnwrap(PendingIPADownload.registered(in: fixture.staging, for: task))
+        let old = PendingIPADownload(in: fixture.staging, context: fixture.context, request: fixture.request)
+        let recent = PendingIPADownload(in: fixture.staging, context: fixture.context, request: fixture.request)
+        let unknown = PendingIPADownload(in: fixture.staging)
+        let blocked = PendingIPADownload(in: fixture.staging)
+        for ticket in [old, recent, blocked] { try ticket.save() }
+        try Data([0]).write(to: unknown.ticketURL)
+        try fm.createDirectory(at: blocked.stagedURL, withIntermediateDirectories: false)
+        let moved = try fixture.staged()
+        let item = try await moved.prepareForLibrary(in: ManagedIPAStorage(store: fixture.store), context: fixture.context)
+        try fm.removeItem(at: item.ipaURL)
+        for ticket in [live, old, unknown, moved, blocked] {
+            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-90_000)], ofItemAtPath: ticket.ticketURL.path)
+        }
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [task] }.value
+        XCTAssertTrue(model.apps.isEmpty)
+        for ticket in [old, moved] { XCTAssertFalse(fm.fileExists(atPath: ticket.ticketURL.path)) }
+        for ticket in [live, recent, unknown, blocked] { XCTAssertTrue(fm.fileExists(atPath: ticket.ticketURL.path)) }
+        XCTAssertTrue(fm.fileExists(atPath: blocked.stagedURL.path))
+    }
+
+    @MainActor
     func testDeletingRecoveredEntryBeforeDeferredSnapshotDoesNotResurrectIt() async throws {
         let fixture = try downloadFixture()
         let ticket = try fixture.staged()

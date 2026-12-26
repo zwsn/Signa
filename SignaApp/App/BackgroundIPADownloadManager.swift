@@ -128,7 +128,10 @@ final class BackgroundIPADownloadManager: NSObject {
             }
             // Recover interrupted local hand-offs one at a time, without restarting HTTP requests.
             if let onRecover, let directory = try? state.directory() {
-                for pending in await PendingIPADownload.scan(in: directory, excluding: live) {
+                let pendingFiles = await PendingIPADownload.scan(in: directory, excluding: live) { [state] ticket in
+                    state.retireIfIdle(ticket)
+                }
+                for pending in pendingFiles {
                     guard state.claim(pending) else { continue }
                     await onRecover(pending)
                     state.release(pending)
@@ -381,6 +384,13 @@ private final class DownloadDelegateState: @unchecked Sendable {
 
     func release(_ pending: PendingIPADownload) {
         _ = lock.withLock { pendingFiles.remove(pending.id) }
+    }
+
+    func retireIfIdle(_ pending: PendingIPADownload) {
+        lock.withLock {
+            guard !pendingFiles.contains(pending.id) else { return }
+            pending.retireIfEmpty()
+        }
     }
 
     func discard(_ task: URLSessionDownloadTask) {

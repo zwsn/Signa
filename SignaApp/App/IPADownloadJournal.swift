@@ -114,7 +114,9 @@ struct PendingIPADownload: Sendable {
 
     /// Enumerate only Signa's private, flat transfer directory. Read metadata, not IPA
     /// contents, and never traverse the user's Library to find prospective imports.
-    static func scan(in directory: URL, excluding live: Set<UUID>) async -> [Self] {
+    static func scan(
+        in directory: URL, excluding live: Set<UUID>, onEmpty: @Sendable (Self) -> Void
+    ) async -> [Self] {
         guard ManagedIPAStorage.isDirectory(directory),
               let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
         var seen = live
@@ -136,9 +138,31 @@ struct PendingIPADownload: Sendable {
             }
             if ticket.preparedForPublication || (try? FileStamp(ticket.stagedURL)) != nil {
                 results.append(ticket)
+            } else {
+                onEmpty(ticket)
             }
         }
         return results
+    }
+
+    /// Keep a one-day grace period for a late system callback. A stat failure is
+    /// not proof of absence: only ENOENT permits retiring a recognized record.
+    @discardableResult
+    func retireIfEmpty(in storage: ManagedIPAStorage? = nil) -> Bool {
+        func missing(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) < 0 && errno == ENOENT
+        }
+        guard let stamp = try? FileStamp(ticketURL),
+              stamp.seconds < Int(Date().timeIntervalSince1970) - 24 * 60 * 60,
+              missing(stagedURL), let current = try? Self.read(in: directory, id: id) else { return false }
+        if current.preparedForPublication {
+            guard let storage, ManagedIPAStorage.isDirectory(storage.library) else { return false }
+            let file = storage.documents.appendingPathComponent(current.relativePath)
+            let folder = file.deletingLastPathComponent()
+            guard (missing(folder) || ManagedIPAStorage.isDirectory(folder)), missing(file) else { return false }
+        }
+        return unlink(ticketURL.path) == 0
     }
 
     /// Never delete a directory, follow a link, or remove a published Documents file.
