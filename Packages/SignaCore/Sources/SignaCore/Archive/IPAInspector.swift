@@ -104,7 +104,7 @@ public enum IPAInspector {
         }
         defer { try? handle.close() }
 
-        let entries = try readCentralDirectory(from: handle, fileSize: fileSize, metadataOnly: true)
+        let entries = try readCentralDirectory(from: handle, fileSize: fileSize, selection: .metadata)
         try Task.checkCancellation()
 
         // Find Payload/<App>.app/Info.plist (exact depth 3, ignoring __MACOSX).
@@ -215,8 +215,29 @@ public enum IPAInspector {
         )
     }
 
+    private enum EntrySelection { case all, metadata, mainAppFiles }
+
+    /// Count nonempty components without allocating an array of Data slices.
+    /// Only three-component paths can match Payload/<name>.app/<file>.
+    private static func hasAppFileDepth(_ path: Data) -> Bool {
+        path.withUnsafeBytes { bytes in
+            var components = 0
+            var between = true
+            for byte in bytes {
+                if byte == UInt8(ascii: "/") {
+                    between = true
+                } else if between {
+                    if components == 3 { return false }
+                    components += 1
+                    between = false
+                }
+            }
+            return components == 3 && !between
+        }
+    }
+
     private static func readCentralDirectory(
-        from handle: FileHandle, fileSize: UInt64, metadataOnly: Bool = false
+        from handle: FileHandle, fileSize: UInt64, selection: EntrySelection = .all
     ) throws -> [CentralDirectoryEntry] {
         let searchLen = Int(min(fileSize, maxEOCDSearchBytes))
         let searchOffset = fileSize - UInt64(searchLen)
@@ -276,7 +297,7 @@ public enum IPAInspector {
         }
 
         var entries: [CentralDirectoryEntry] = []
-        entries.reserveCapacity(Int(min(entryCount, metadataOnly ? 32 : 4096)))
+        entries.reserveCapacity(Int(min(entryCount, selection == .all ? 4096 : 32)))
         let infoSuffix = "/Info.plist".utf8
         var cursor = 0
         var nextCancellationCheck = 0
@@ -299,24 +320,25 @@ public enum IPAInspector {
                 throw IPAInspectorError.invalidZipArchive
             }
 
+            let headerStart = cursor
             let nameData = cdData[nameStart..<extraStart]
+            cursor = nextEntry
+            if selection == .mainAppFiles && !hasAppFileDepth(nameData) { continue }
             // Import only needs Info.plists and direct children of the app for
             // icons. Don't allocate strings or retain metadata for other assets.
-            if metadataOnly && !nameData.suffix(infoSuffix.count).elementsEqual(infoSuffix) {
+            if selection == .metadata && !nameData.suffix(infoSuffix.count).elementsEqual(infoSuffix) {
                 guard nameLen >= 4, cdData[extraStart - 4] == UInt8(ascii: "."),
                       cdData[extraStart - 3] | 0x20 == UInt8(ascii: "p"),
                       cdData[extraStart - 2] | 0x20 == UInt8(ascii: "n"),
                       cdData[extraStart - 1] | 0x20 == UInt8(ascii: "g"),
-                      nameData.split(separator: UInt8(ascii: "/"), maxSplits: 3).count == 3 else {
-                    cursor = nextEntry
+                      hasAppFileDepth(nameData) else {
                     continue
                 }
             }
-            let method = readUInt16LE(cdData, at: cursor + 10)
-            var compressedSize = UInt64(readUInt32LE(cdData, at: cursor + 20))
-            var uncompressedSize = UInt64(readUInt32LE(cdData, at: cursor + 24))
-            var localHeaderOffset = UInt64(readUInt32LE(cdData, at: cursor + 42))
-            cursor = nextEntry
+            let method = readUInt16LE(cdData, at: headerStart + 10)
+            var compressedSize = UInt64(readUInt32LE(cdData, at: headerStart + 20))
+            var uncompressedSize = UInt64(readUInt32LE(cdData, at: headerStart + 24))
+            var localHeaderOffset = UInt64(readUInt32LE(cdData, at: headerStart + 42))
             let name = String(data: nameData, encoding: .utf8)
                 ?? String(data: nameData, encoding: .isoLatin1)
                 ?? ""
@@ -538,8 +560,9 @@ public enum IPAInspector {
         let handle = try FileHandle(forReadingFrom: ipaURL)
         defer { try? handle.close() }
 
-        let entries = try readCentralDirectory(from: handle, fileSize: fileSize)
+        let entries = try readCentralDirectory(from: handle, fileSize: fileSize, selection: .mainAppFiles)
         guard let infoEntry = entries.first(where: { entry in
+            guard entry.name.hasSuffix("/Info.plist") else { return false }
             let comps = pathComponents(entry.name)
             return comps.count == 3 && comps[0] == "Payload" && comps[1].hasSuffix(".app") && comps[2] == "Info.plist"
         }) else {
@@ -559,6 +582,7 @@ public enum IPAInspector {
         }
 
         guard let execEntry = entries.first(where: { entry in
+            guard entry.name.hasSuffix(executableName) else { return false }
             let comps = pathComponents(entry.name)
             return comps.count == 3 && comps[0] == "Payload" && comps[1] == appFolder && comps[2] == executableName
         }) else {
