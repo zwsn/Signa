@@ -333,12 +333,9 @@ public enum UniversalSourceParser {
     }
 
     private static func int64Value(_ raw: Any?) -> Int64? {
-        if let n = raw as? NSNumber {
-            return n.int64Value
-        }
-        if let s = raw as? String {
-            return Int64(s)
-        }
+        if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+           let size = Int64(exactly: n), size >= 0 { return size }
+        if let s = raw as? String, let size = Int64(s), size >= 0 { return size }
         return nil
     }
 }
