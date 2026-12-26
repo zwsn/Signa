@@ -126,7 +126,8 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         }
         // Prepare read-only frameworks for zsign's O_RDWR during extraction, not in a separate tree scan.
         try FastIPAArchive.extract(
-            zipURL: request.app.ipaURL, to: unpackDir, writableForSigning: true, progressInterval: 25
+            zipURL: request.app.ipaURL, to: unpackDir, writableForSigning: true,
+            progressInterval: 25, checkCancellation: ensureNotCancelled
         ) { processed, total in
             try ensureNotCancelled()
             guard total > 0 else { return }
@@ -260,9 +261,9 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         try fm.moveItem(at: payloadDir, to: stagedPayload)
 
         try Self.publishArchive(to: outURL, jobID: jobID) { partialURL in
-            try ensureNotCancelled()
             try FastIPAArchive.archive(
-                directory: archiveStage, to: partialURL, compression: compression, progressInterval: 25
+                directory: archiveStage, to: partialURL, compression: compression,
+                progressInterval: 25, checkCancellation: ensureNotCancelled
             ) { processed, total in
                 try ensureNotCancelled()
                 guard total > 0 else { return }

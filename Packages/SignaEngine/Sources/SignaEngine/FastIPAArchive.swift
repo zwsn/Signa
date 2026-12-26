@@ -27,11 +27,16 @@ private struct ArchiveProgress {
 
     static func run(
         _ handler: ((UInt64, UInt64) throws -> Void)?,
-        operation: (SignaZipProgressCallback?, UnsafeMutableRawPointer?) -> Int32
+        checkCancellation: (() throws -> Void)?,
+        operation: (SignaZipProgressCallback?, UnsafeMutableRawPointer?, NativeCancellation.Callback?, UnsafeMutableRawPointer?) -> Int32
     ) throws -> Int32 {
-        guard let handler else { return operation(nil, nil) }
+        guard let handler else {
+            return try NativeCancellation.run(checkCancellation) { operation(nil, nil, $0, $1) }
+        }
         var progress = ArchiveProgress(handler: handler)
-        let result = withUnsafeMutablePointer(to: &progress) { operation(zipProgressTrampoline, $0) }
+        let result = try NativeCancellation.run(checkCancellation) { poll, cancelContext in
+            withUnsafeMutablePointer(to: &progress) { operation(zipProgressTrampoline, $0, poll, cancelContext) }
+        }
         if let error = progress.error { throw error }
         return result
     }
@@ -56,13 +61,27 @@ public enum FastIPAArchive {
         progressInterval: UInt64 = 1,
         onProgress: ((UInt64, UInt64) throws -> Void)? = nil
     ) throws {
+        try extract(zipURL: zipURL, to: destinationDir, writableForSigning: writableForSigning,
+                    progressInterval: progressInterval, checkCancellation: nil, onProgress: onProgress)
+    }
+
+    static func extract(
+        zipURL: URL,
+        to destinationDir: URL,
+        writableForSigning: Bool = false,
+        progressInterval: UInt64 = 1,
+        checkCancellation: (() throws -> Void)?,
+        onProgress: ((UInt64, UInt64) throws -> Void)? = nil
+    ) throws {
+        try checkCancellation?()
         var errBuf = [CChar](repeating: 0, count: 1024)
-        let rc = try ArchiveProgress.run(onProgress) { callback, context in
+        let rc = try ArchiveProgress.run(onProgress, checkCancellation: checkCancellation) { callback, context, poll, cancelContext in
             zipURL.withUnsafeFileSystemRepresentation { zipPath in
                 destinationDir.withUnsafeFileSystemRepresentation { destPath in
                     guard let zipPath, let destPath else { return -1 }
-                    return signa_fast_unzip(
-                        zipPath, destPath, writableForSigning, progressInterval, callback, context, &errBuf, errBuf.count
+                    return signa_fast_unzip_cancellable(
+                        zipPath, destPath, writableForSigning, progressInterval, callback, context,
+                        poll, cancelContext, &errBuf, errBuf.count
                     )
                 }
             }
@@ -80,6 +99,19 @@ public enum FastIPAArchive {
         progressInterval: UInt64 = 1,
         onProgress: ((UInt64, UInt64) throws -> Void)? = nil
     ) throws {
+        try archive(directory: directory, to: outputZipURL, compression: compression,
+                    progressInterval: progressInterval, checkCancellation: nil, onProgress: onProgress)
+    }
+
+    static func archive(
+        directory: URL,
+        to outputZipURL: URL,
+        compression: FastArchiveCompression = .store,
+        progressInterval: UInt64 = 1,
+        checkCancellation: (() throws -> Void)?,
+        onProgress: ((UInt64, UInt64) throws -> Void)? = nil
+    ) throws {
+        try checkCancellation?()
         let fm = FileManager.default
         if fm.fileExists(atPath: outputZipURL.path) {
             try fm.removeItem(at: outputZipURL)
@@ -90,12 +122,13 @@ public enum FastIPAArchive {
         }
 
         var errBuf = [CChar](repeating: 0, count: 1024)
-        let rc = try ArchiveProgress.run(onProgress) { callback, context in
+        let rc = try ArchiveProgress.run(onProgress, checkCancellation: checkCancellation) { callback, context, poll, cancelContext in
             directory.withUnsafeFileSystemRepresentation { srcPath in
                 outputZipURL.withUnsafeFileSystemRepresentation { outPath in
                     guard let srcPath, let outPath else { return -1 }
-                    return signa_fast_zip(
-                        srcPath, outPath, compression.rawValue, progressInterval, callback, context, &errBuf, errBuf.count
+                    return signa_fast_zip_cancellable(
+                        srcPath, outPath, compression.rawValue, progressInterval, callback, context,
+                        poll, cancelContext, &errBuf, errBuf.count
                     )
                 }
             }

@@ -17,6 +17,25 @@
 
 #define SIGNA_ZIP_BUFFER_SIZE (256 * 1024)
 #define SIGNA_MAX_SYMLINK_LEN 4096
+#define SIGNA_POLL_BYTES (1024 * 1024)
+#define SIGNA_POLL_ENTRIES 64
+
+typedef struct {
+    SignaZipCancelCallback check;
+    void *context;
+    size_t bytes;
+} Cancellation;
+
+static bool cancelled_at_entry(Cancellation *cancel, uint64_t count) {
+    return cancel->check && count % SIGNA_POLL_ENTRIES == 0 && cancel->check(cancel->context);
+}
+
+// Carry the budget across files. Progress remains tied to completed entries only.
+static bool cancelled_after_bytes(Cancellation *cancel, size_t count) {
+    if (!cancel->check || (cancel->bytes += count) < SIGNA_POLL_BYTES) return false;
+    cancel->bytes -= SIGNA_POLL_BYTES;
+    return cancel->check(cancel->context);
+}
 
 static void set_error(char *buf, size_t len, const char *fmt, ...) {
     if (!buf || len == 0) {
@@ -158,6 +177,16 @@ int signa_fast_unzip(
     char *err_buf,
     size_t err_buf_len
 ) {
+    return signa_fast_unzip_cancellable(zip_path, dest_dir, writable_for_signing, progress_interval,
+                                        progress_cb, context, NULL, NULL, err_buf, err_buf_len);
+}
+
+int signa_fast_unzip_cancellable(
+    const char *zip_path, const char *dest_dir, bool writable_for_signing,
+    uint64_t progress_interval, SignaZipProgressCallback progress_cb, void *context,
+    SignaZipCancelCallback cancel_cb, void *cancel_context, char *err_buf, size_t err_buf_len
+) {
+    Cancellation cancel = {cancel_cb, cancel_context, 0};
     if (!zip_path || !dest_dir) {
         set_error(err_buf, err_buf_len, "Invalid unzip arguments");
         return -1;
@@ -194,6 +223,10 @@ int signa_fast_unzip(
         rc = -1;
     } else {
         for (uint64_t i = 0; i < total; i++) {
+            if (cancelled_at_entry(&cancel, i + 1)) {
+                rc = SIGNA_ZIP_CANCELLED;
+                break;
+            }
             unz_file_info64 fi;
             char entry_name[PATH_MAX];
             if (unzGetCurrentFileInfo64(uf, &fi, entry_name, sizeof(entry_name) - 1, NULL, 0, NULL, 0) != UNZ_OK) {
@@ -286,6 +319,10 @@ int signa_fast_unzip(
                             rc = -1;
                             break;
                         }
+                        if (cancelled_after_bytes(&cancel, (size_t)nread)) {
+                            rc = SIGNA_ZIP_CANCELLED;
+                            break;
+                        }
                     }
                     // Restore the mode on the open descriptor. Directories are created
                     // as 0755; neither they nor links need a second permissions walk.
@@ -304,6 +341,7 @@ int signa_fast_unzip(
                     }
                     int close_rc = unzCloseCurrentFile(uf);
                     if (rc != 0 || nread < 0 || close_rc != UNZ_OK) {
+                        if (rc == SIGNA_ZIP_CANCELLED) unlink(out_path);
                         if (rc == 0) {
                             set_error(err_buf, err_buf_len, "Failed to extract entry %s", entry_name);
                             rc = -1;
@@ -315,7 +353,7 @@ int signa_fast_unzip(
 
             if (progress_cb && (i + 1 == total || progress_interval <= 1 || (i + 1) % progress_interval == 0)
                 && progress_cb(i + 1, total, context)) {
-                rc = -1;
+                rc = SIGNA_ZIP_CANCELLED;
                 break;
             }
             if (i + 1 < total && unzGoToNextFile(uf) != UNZ_OK) {
@@ -381,7 +419,7 @@ static void path_list_free(PathList *list) {
     list->capacity = 0;
 }
 
-static int collect_entries(const char *root_dir, const char *rel_dir, PathList *list) {
+static int collect_entries(const char *root_dir, const char *rel_dir, PathList *list, Cancellation *cancel) {
     const size_t root_len = strlen(root_dir);
     char full_dir[PATH_MAX];
     int n = (rel_dir[0] == '\0')
@@ -406,6 +444,10 @@ static int collect_entries(const char *root_dir, const char *rel_dir, PathList *
         }
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
             continue;
+        }
+        if (cancelled_at_entry(cancel, list->count + 1)) {
+            rc = SIGNA_ZIP_CANCELLED;
+            break;
         }
         char rel_path[PATH_MAX];
         n = (rel_dir[0] == '\0')
@@ -432,12 +474,10 @@ static int collect_entries(const char *root_dir, const char *rel_dir, PathList *
         if (type == DT_DIR) {
             rel_path[n] = '/';
             rel_path[n + 1] = '\0';
-            int pushed = path_list_push(list, rel_path);
+            rc = path_list_push(list, rel_path);
             rel_path[n] = '\0';
-            if (pushed != 0 || collect_entries(root_dir, rel_path, list) != 0) {
-                rc = -1;
-                break;
-            }
+            if (rc == 0) rc = collect_entries(root_dir, rel_path, list, cancel);
+            if (rc != 0) break;
         } else if (type == DT_LNK || type == DT_REG) {
             if (path_list_push(list, rel_path) != 0) {
                 rc = -1;
@@ -460,6 +500,16 @@ int signa_fast_zip(
     char *err_buf,
     size_t err_buf_len
 ) {
+    return signa_fast_zip_cancellable(source_dir, output_zip_path, compression_level, progress_interval,
+                                      progress_cb, context, NULL, NULL, err_buf, err_buf_len);
+}
+
+int signa_fast_zip_cancellable(
+    const char *source_dir, const char *output_zip_path, int compression_level,
+    uint64_t progress_interval, SignaZipProgressCallback progress_cb, void *context,
+    SignaZipCancelCallback cancel_cb, void *cancel_context, char *err_buf, size_t err_buf_len
+) {
+    Cancellation cancel = {cancel_cb, cancel_context, 0};
     if (!source_dir || !output_zip_path) {
         set_error(err_buf, err_buf_len, "Invalid zip arguments");
         return -1;
@@ -470,8 +520,10 @@ int signa_fast_zip(
     }
 
     PathList list = {0};
-    if (collect_entries(source_dir, "", &list) != 0) {
+    int rc = collect_entries(source_dir, "", &list, &cancel);
+    if (rc != 0) {
         path_list_free(&list);
+        if (rc == SIGNA_ZIP_CANCELLED) return rc;
         set_error(err_buf, err_buf_len, "Failed to enumerate directory: %s", source_dir);
         return -1;
     }
@@ -492,10 +544,13 @@ int signa_fast_zip(
     }
 
     int method = (compression_level == 0) ? 0 : Z_DEFLATED;
-    int rc = 0;
     const uLong version_made_by = (3UL << 8) | 20UL; // UNIX, PKZIP 2.0
 
     for (size_t i = 0; i < list.count; i++) {
+        if (cancelled_at_entry(&cancel, i + 1)) {
+            rc = SIGNA_ZIP_CANCELLED;
+            break;
+        }
         const char *rel = list.items[i];
         size_t rel_len = strlen(rel);
         bool is_dir = (rel_len > 0 && rel[rel_len - 1] == '/');
@@ -580,6 +635,10 @@ int signa_fast_zip(
                     rc = -1;
                     break;
                 }
+                if (cancelled_after_bytes(&cancel, nread)) {
+                    rc = SIGNA_ZIP_CANCELLED;
+                    break;
+                }
             }
             if (ferror(fp)) {
                 set_error(err_buf, err_buf_len, "File read error for %s", rel);
@@ -597,7 +656,7 @@ int signa_fast_zip(
         }
         if (progress_cb && (i + 1 == list.count || progress_interval <= 1 || (i + 1) % progress_interval == 0)
             && progress_cb((uint64_t)(i + 1), (uint64_t)list.count, context)) {
-            rc = -1;
+            rc = SIGNA_ZIP_CANCELLED;
             break;
         }
     }
@@ -608,5 +667,6 @@ int signa_fast_zip(
         rc = -1;
     }
     path_list_free(&list);
+    if (rc == SIGNA_ZIP_CANCELLED) unlink(output_zip_path);
     return rc;
 }
