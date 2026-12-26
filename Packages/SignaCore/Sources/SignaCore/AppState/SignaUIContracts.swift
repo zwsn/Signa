@@ -357,7 +357,8 @@ public struct SigningJobSnapshot: Identifiable, Sendable, Equatable {
     public let appName: String
     public let bundleIdentifier: String
     public let version: String
-    public let fileSizeBytes: Int64
+    /// Input size during signing; the published IPA size once available for OTA.
+    public var fileSizeBytes: Int64
     public var phase: SigningPhase
     public var fractionCompleted: Double
     public var canCancel: Bool

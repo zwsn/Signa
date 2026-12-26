@@ -311,6 +311,59 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testReusingSigningJobTracksPublishedSizeForBothLargerAndSmallerOutputs() async throws {
+        struct RepackingEngine: SignaSigningEngineProtocol {
+            let output: URL
+            func sign(
+                _ request: SigningRequest,
+                onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+            ) async throws -> SigningJobSnapshot {
+                let kinds: [VerificationCheckKind] = [
+                    .embeddedProfile, .teamAndCertificate, .codeSignature, .profileValidity,
+                    .bundleIdentifierMatch, .extensionsIntegrity
+                ]
+                let report = VerificationReport(checks: kinds.map { VerificationCheck(kind: $0, outcome: .passed(detail: "test")) })
+                return SigningJobSnapshot(
+                    appName: request.displayName, bundleIdentifier: request.bundleIdentifier, version: request.version,
+                    fileSizeBytes: request.app.fileSizeBytes, phase: .package, fractionCompleted: 1, canCancel: false,
+                    verificationReport: report, signedIPAURL: output
+                )
+            }
+            func cancel(jobID: UUID) async {}
+        }
+        let sample = SignaAppViewModel.preview
+        for originalSize: Int64 in [1, 5] {
+            let root = try temporaryDirectory()
+            let url = root.appendingPathComponent("output.ipa")
+            try Data([1, 2, 3]).write(to: url)
+            let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+            let model = SignaAppViewModel(
+                signingEngine: RepackingEngine(output: url), keychainStore: InMemoryKeychainStore(), stateStore: store
+            )
+            defer { model.stopLocalServer(); store.flushSync() }
+            model.customManifestWorkerURLString = "https://worker.example"
+            var app = try XCTUnwrap(sample.apps.first)
+            app.fileSizeBytes = originalSize
+            await model.startSigning(SigningRequest(
+                app: app, displayName: app.displayName, bundleIdentifier: app.bundleIdentifier, version: app.version,
+                identity: try XCTUnwrap(sample.selectedIdentity), profile: try XCTUnwrap(sample.selectedProfile)
+            ))
+            let signed = try XCTUnwrap(model.apps.first)
+            let jobID = try XCTUnwrap(model.activeSigningJob?.jobID)
+            XCTAssertEqual(signed.fileSizeBytes, 3)
+            _ = try await model.prepareLocalOTAInstall(for: signed)
+            model.markInstallHandedOffToiOS()
+            var job = try XCTUnwrap(model.activeSigningJob)
+            XCTAssertEqual(job.jobID, jobID)
+            XCTAssertEqual(job.fileSizeBytes, signed.fileSizeBytes)
+            job.bytesTransferred = 2
+            XCTAssertFalse(SignaLiveActivityState(from: job).transferCompleted)
+            job.bytesTransferred = 3
+            XCTAssertTrue(SignaLiveActivityState(from: job).transferCompleted)
+        }
+    }
+
+    @MainActor
     func testReplacingLocalInstallKeepsOnlyLastSession() async throws {
         let root = try temporaryDirectory()
         let url = root.appendingPathComponent("sample.ipa")

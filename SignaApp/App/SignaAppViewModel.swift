@@ -948,7 +948,7 @@ public final class SignaAppViewModel {
 
         do {
             try Task.checkCancellation()
-            let finished = try await signingEngine.sign(request, jobID: jobID) { [weak self] snapshot in
+            var finished = try await signingEngine.sign(request, jobID: jobID) { [weak self] snapshot in
                 // The initial state and published result are already delivered by this method.
                 guard snapshot.signedIPAURL == nil,
                       snapshot.jobID != jobID || snapshot.phase != .unpack || snapshot.fractionCompleted > 0.05 else { return }
@@ -962,11 +962,11 @@ public final class SignaAppViewModel {
                 }
             }
             // If publication won the cancellation race, keep the finished artifact indexed.
-            activeSigningJob = finished
-
             if finished.verificationReport?.isVerified == true, let signedURL = finished.signedIPAURL {
                 let attrs = try? FileManager.default.attributesOfItem(atPath: signedURL.path)
                 let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? request.app.fileSizeBytes
+                // The next OTA may reuse this job. Repacking changes the transfer length.
+                finished.fileSizeBytes = sizeBytes
                 let signedItem = ImportedAppItem(
                     displayName: request.displayName,
                     bundleIdentifier: request.bundleIdentifier,
@@ -985,6 +985,7 @@ public final class SignaAppViewModel {
                 apps.insert(signedItem, at: 0)
                 refreshStorageUsage()
             }
+            activeSigningJob = finished
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? SigningEngineError) == .cancelled {
                 activeSigningJob = nil
