@@ -101,6 +101,13 @@ final class BackgroundIPADownloadManager: NSObject {
         case active(IPADownloadContext?)
         case cancelled
     }
+    // Tapping a source while the system task list is in flight should adopt its
+    // existing transfer, not start over and cancel the partially downloaded one.
+    private enum SourceStart {
+        case requested(SourceDownloadContext, URL)
+        case cancelled
+    }
+    private var startsDuringLookup: [String: SourceStart]?
     private var registrations: [Int: Registration] = [:]
     private var tasks: [String: URLSessionDownloadTask] = [:]
     private var directHandoff: Task<Void, Never>?
@@ -147,6 +154,7 @@ final class BackgroundIPADownloadManager: NSObject {
     func reconnect(_ fetch: @escaping @MainActor () async -> [URLSessionTask]) -> Task<Void, Never> {
         precondition(endedDuringReconnect == nil)
         endedDuringReconnect = []
+        startsDuringLookup = [:]
         return Task { @MainActor in
             let snapshot = await fetch()
             var live = Set<UUID>()
@@ -159,6 +167,17 @@ final class BackgroundIPADownloadManager: NSObject {
                 }
                 if task.state != .completed, let token = PendingIPADownload.identifier(task.taskDescription) {
                     live.insert(token)
+                }
+            }
+            // Only unmatched user requests can start new transfers. Do not wait
+            // for potentially expensive inspection of unrelated staged files.
+            let waiting = startsDuringLookup ?? [:]
+            startsDuringLookup = nil
+            for case .requested(let source, let url) in waiting.values {
+                do {
+                    _ = try startDownload(context: .source(source), from: url)
+                } catch {
+                    onFailure?(.source(source), error)
                 }
             }
             // Recover interrupted local hand-offs one at a time, without restarting HTTP requests.
@@ -202,6 +221,11 @@ final class BackgroundIPADownloadManager: NSObject {
         guard tasks[context.key] == nil else { return false }
         let verified = try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
         guard let backgroundSession else { throw URLError(.backgroundSessionWasDisconnected) }
+        if let source = context.source, startsDuringLookup != nil {
+            if case .requested? = startsDuringLookup?[source.key] { return false }
+            startsDuringLookup?[source.key] = .requested(source, verified)
+            return true
+        }
         var request = URLRequest(url: verified)
         request.timeoutInterval = context.direct == nil ? 300 : 180
         if context.direct != nil { request.httpShouldHandleCookies = false }
@@ -230,6 +254,7 @@ final class BackgroundIPADownloadManager: NSObject {
     }
 
     func cancelDownload(key: String) {
+        if case .requested? = startsDuringLookup?[key] { startsDuringLookup?[key] = .cancelled }
         guard let task = tasks.removeValue(forKey: key) else { return }
         if key == IPADownloadContext.directKey, let handoff = directHandoff {
             directHandoff = nil
@@ -241,6 +266,12 @@ final class BackgroundIPADownloadManager: NSObject {
             registrations[task.taskIdentifier] = .cancelled
             task.cancel()
         }
+    }
+
+    private func canAdopt(_ key: String) -> Bool {
+        if case .cancelled? = startsDuringLookup?[key] { return false }
+        startsDuringLookup?.removeValue(forKey: key)
+        return tasks[key] == nil
     }
 
     private func registration(for task: URLSessionDownloadTask) -> Registration {
@@ -258,7 +289,7 @@ final class BackgroundIPADownloadManager: NSObject {
             context = onRestore?(description, url).map(IPADownloadContext.source)
         }
         if let context {
-            guard tasks[context.key] == nil else {
+            guard canAdopt(context.key) else {
                 registrations[id] = .cancelled
                 state.discard(task)
                 task.cancel()

@@ -11,6 +11,8 @@ private final class OfflineIPAProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        // Keep the task in the real session inventory until the test cancels it.
+        if request.url?.path == "/hold.ipa" { return }
         let data = Self.payload.withLock { $0 }
         guard let url = request.url, url.host == "fixture.invalid",
               let response = HTTPURLResponse(
@@ -134,6 +136,69 @@ extension SignaAppTests {
         XCTAssertEqual(model.apps, [app])
         XCTAssertTrue(fm.fileExists(atPath: app.ipaURL.path))
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+    }
+
+    @MainActor
+    func testSourceTapBeforeSessionSnapshotAdoptsOldTaskAndRespectsCancellation() async throws {
+        for cancel in [false, true] {
+            let fixture = try downloadFixture()
+            let (model, manager) = fixture.launch()
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [OfflineIPAProtocol.self]
+            let session = URLSession(configuration: config, delegate: manager, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let (_, old) = fixture.launch()
+            let url = URL(string: "https://fixture.invalid/hold.ipa")!
+            let task = session.downloadTask(with: url)
+            try old.register(task, context: .source(fixture.context))
+            let ticket = try XCTUnwrap(PendingIPADownload.registered(in: fixture.staging, for: task))
+            task.resume()
+            let snapshot = manager.attach(session)
+            // The user taps Download before the session has returned its existing tasks.
+            let owner = IPADownloadContext.source(fixture.context)
+            XCTAssertTrue(try manager.startDownload(context: owner, from: url))
+            XCTAssertFalse(try manager.startDownload(context: owner, from: url))
+            let tickets = try FileManager.default.contentsOfDirectory(atPath: fixture.staging.path)
+            XCTAssertEqual(tickets, [ticket.ticketURL.lastPathComponent])
+            if cancel { model.cancelSourceDownload(key: owner.key) }
+            await snapshot.value
+            XCTAssertEqual(model.activeDownloads[owner.key] == nil, cancel)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: ticket.ticketURL.path), !cancel)
+            XCTAssertEqual(task.state == .running, !cancel)
+            if !cancel { model.cancelSourceDownload(key: owner.key) }
+        }
+    }
+
+    @MainActor
+    func testNewSourceTapDuringLookupStartsOnceAfterAnEmptySnapshot() async throws {
+        let fixture = try downloadFixture()
+        let file = fixture.root.appendingPathComponent("payload")
+        try fixture.makeIPA(at: file)
+        let data = try Data(contentsOf: file)
+        OfflineIPAProtocol.payload.withLock { $0 = data }
+        defer { OfflineIPAProtocol.payload.withLock { $0 = Data() } }
+        let (model, manager) = fixture.launch()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OfflineIPAProtocol.self]
+        let session = URLSession(configuration: config, delegate: manager, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let snapshot = manager.attach(session)
+        let finished = expectation(description: "one new user request")
+        let complete = try XCTUnwrap(manager.onComplete)
+        manager.onComplete = { owner, transfer in
+            await complete(owner, transfer)
+            finished.fulfill()
+        }
+        let url = URL(string: "https://fixture.invalid/package.ipa")!
+        let owner = IPADownloadContext.source(fixture.context)
+        XCTAssertTrue(try manager.startDownload(context: owner, from: url))
+        XCTAssertFalse(try manager.startDownload(context: owner, from: url))
+        await snapshot.value
+        await fulfillment(of: [finished], timeout: 3)
+        model.flushPersistence()
+        XCTAssertEqual(model.apps.count, 1)
+        XCTAssertEqual(model.apps.first?.sourceURL, fixture.source.feedURL)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
     }
 
     @MainActor
