@@ -4,6 +4,7 @@ import Foundation
 public enum PreSignValidationIssue: Equatable, Hashable, Sendable, Error {
     public enum DylibIssue: Equatable, Hashable, Sendable {
         case unreadable
+        case duplicateFilename
         case invalidMachO
         case unsupportedArchitecture
         case simulatorBinary
@@ -152,8 +153,13 @@ public enum PreSignIPAValidator {
         }
 
         // 5. Validate user-selected injected .dylib files
+        // Selected libraries share a single destination directory, regardless of their source.
+        var libraryNames = Set<String>()
         for dylibURL in injectedDylibURLs {
             let fileName = dylibURL.lastPathComponent.isEmpty ? "plugin.dylib" : dylibURL.lastPathComponent
+            if injectedDylibURLs.count > 1, !libraryNames.insert(fileName.lowercased()).inserted {
+                throw PreSignValidationIssue.invalidInjectedDylib(fileName: fileName, detail: .duplicateFilename)
+            }
             guard fm.isReadableFile(atPath: dylibURL.path) else {
                 throw PreSignValidationIssue.invalidInjectedDylib(fileName: fileName, detail: .unreadable)
             }
