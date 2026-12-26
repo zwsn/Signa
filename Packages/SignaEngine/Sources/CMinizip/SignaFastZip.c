@@ -105,6 +105,14 @@ static int mkdir_p(const char *path, mode_t mode) {
     if (len == 0 || len >= sizeof(tmp)) {
         return -1;
     }
+    // Most entries share a parent that already exists. Only walk its ancestors
+    // when creating the directory directly failed because a parent is missing.
+    if (mkdir(path, mode) == 0 || errno == EEXIST) {
+        return 0;
+    }
+    if (errno != ENOENT) {
+        return -1;
+    }
     memcpy(tmp, path, len + 1);
     while (len > 1 && tmp[len - 1] == '/') {
         tmp[--len] = '\0';
