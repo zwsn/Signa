@@ -44,6 +44,7 @@ struct PendingIPADownload: Sendable {
         let request: Data?
         let sessionTaskID: Int?
         let direct: DirectFile?
+        let localFilename: String?
         var origin: DownloadOrigin?
         var publication: FileStamp?
     }
@@ -73,11 +74,14 @@ struct PendingIPADownload: Sendable {
     }
 
     var origin: DownloadOrigin? { record.origin }
-    var stagedURL: URL { directory.appendingPathComponent("\(id.uuidString).ipa") }
+    var stagedURL: URL {
+        // A local copy must remain invisible to recovery until inspection has succeeded.
+        directory.appendingPathComponent(record.localFilename == nil ? "\(id.uuidString).ipa" : ".\(id.uuidString).partial")
+    }
     var ticketURL: URL { directory.appendingPathComponent("\(id.uuidString).\(Self.ticketExtension)") }
     var taskDescription: String { Self.prefix + id.uuidString }
     var relativePath: String {
-        let filename = record.direct?.filename ?? "\(id.uuidString).ipa"
+        let filename = record.direct?.filename ?? record.localFilename ?? "\(id.uuidString).ipa"
         return "Library/\(id.uuidString)/\(filename)"
     }
     var preparedForPublication: Bool { record.publication != nil }
@@ -91,7 +95,17 @@ struct PendingIPADownload: Sendable {
         record = Record(
             schema: 1, id: self.id, request: request.map(DownloadOrigin.identifier), sessionTaskID: sessionTaskID,
             direct: direct.map { DirectFile(hostname: $0.hostname, filename: IPATransfer.ipaFilename($0.name)) },
+            localFilename: nil,
             origin: context.map(DownloadOrigin.init), publication: nil
+        )
+    }
+
+    init(localFile name: String, id: UUID, in directory: URL) {
+        self.id = id
+        self.directory = directory
+        record = Record(
+            schema: 1, id: id, request: nil, sessionTaskID: nil, direct: nil,
+            localFilename: IPATransfer.ipaFilename(name), origin: nil, publication: nil
         )
     }
 
@@ -122,6 +136,12 @@ struct PendingIPADownload: Sendable {
         guard ticket.record.id == id, ticket.record.schema == 1 else { throw CocoaError(.fileReadCorruptFile) }
         if let direct = ticket.record.direct {
             guard ticket.origin == nil, direct.filename == IPATransfer.ipaFilename(direct.filename) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        if let local = ticket.record.localFilename {
+            guard ticket.record.direct == nil, ticket.record.request == nil, ticket.origin == nil,
+                  ticket.preparedForPublication, local == IPATransfer.ipaFilename(local) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
         }

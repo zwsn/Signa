@@ -343,10 +343,10 @@ public final class SignaAppViewModel {
             return origin.resolve(in: self.sources)
         }
         manager.onRecover = { [weak self] transfer in
-            guard let self, self.stateStore != nil else { return }
+            guard let self, self.stateStore != nil, self.activeIPAImport?.id != transfer.id else { return }
             // Replaying an old hand-off must not clear a new download or replay its haptics.
             do {
-                _ = try await self.indexBackgroundIPA(transfer, context: transfer.origin?.resolve(in: self.sources))
+                _ = try await self.indexPendingIPA(transfer, context: transfer.origin?.resolve(in: self.sources))
             } catch {
                 if let storage = try? ManagedIPAStorage(store: self.stateStore),
                    transfer.retireIfEmpty(in: storage) { return }
@@ -381,7 +381,7 @@ public final class SignaAppViewModel {
             }
             if !self.activeDownloads.isEmpty { self.syncLiveActivity() }
             do {
-                let imported = try await self.indexBackgroundIPA(transfer, context: context)
+                let imported = try await self.indexPendingIPA(transfer, context: context)
                 self.syncLiveActivity(completedDownloadName: context?.name ?? imported.displayName)
                 SignaHaptics.downloadCompleted()
             } catch {
@@ -405,7 +405,7 @@ public final class SignaAppViewModel {
         }
     }
 
-    private func indexBackgroundIPA(
+    private func indexPendingIPA(
         _ transfer: PendingIPADownload, context: SourceDownloadContext?
     ) async throws -> ImportedAppItem {
         guard let stateStore else { throw CocoaError(.fileWriteNoPermission) }
@@ -1361,7 +1361,7 @@ public final class SignaAppViewModel {
             }
         }
         do {
-            _ = try await indexBackgroundIPA(transfer, context: nil)
+            _ = try await indexPendingIPA(transfer, context: nil)
             if activeImportRunToken == direct.id, !Task.isCancelled { SignaHaptics.downloadCompleted() }
         } catch {
             if Task.isCancelled || error is CancellationError {
@@ -1414,7 +1414,6 @@ public final class SignaAppViewModel {
         try Task.checkCancellation()
         let entryID = UUID()
         let rawFilename = url.lastPathComponent.isEmpty ? "app.ipa" : url.lastPathComponent
-        let finalFilename = IPATransfer.ipaFilename(rawFilename)
 
         lastBannerError = nil
         if showImportCard {
@@ -1441,10 +1440,15 @@ public final class SignaAppViewModel {
             }
         }
 
-        let libraryDir = try ManagedIPAStorage(store: stateStore).library
-        let entryDir = libraryDir.appendingPathComponent(entryID.uuidString, isDirectory: true)
+        let storage = try ManagedIPAStorage(store: stateStore)
+        // Never expose a half-copied file as a Library IPA. A picker or Files import
+        // uses the same publication receipt as a download, with no additional IPA copy.
+        let local = url.isFileURL && sourceMetadata == nil && showImportCard && stateStore != nil
+            ? PendingIPADownload(localFile: rawFilename, id: entryID, in: storage.downloads) : nil
+        let entryDir = local?.directory ?? storage.library.appendingPathComponent(entryID.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
-        let destURL = entryDir.appendingPathComponent(finalFilename)
+        guard ManagedIPAStorage.isDirectory(entryDir) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let destURL = local?.stagedURL ?? entryDir.appendingPathComponent(IPATransfer.ipaFilename(rawFilename))
         var sourceHostname = sourceMetadata?.hostname
 
         let onProgress: @Sendable (Int64, Int64) -> Void = { [weak self] written, expected in
@@ -1475,6 +1479,7 @@ public final class SignaAppViewModel {
                 activeIPAImport = current
             }
 
+            if let local { return try await indexPendingIPA(local, context: nil) }
             let metadata = try await IPATransfer.inspectLocalIPA(at: destURL)
             try Task.checkCancellation()
 
@@ -1497,7 +1502,11 @@ public final class SignaAppViewModel {
             refreshStorageUsage()
             return item
         } catch {
-            try? FileManager.default.removeItem(at: entryDir)
+            if let local {
+                local.discard()
+            } else {
+                try? FileManager.default.removeItem(at: entryDir)
+            }
             try Task.checkCancellation()
             throw error
         }

@@ -82,6 +82,61 @@ extension SignaAppTests {
     }
 
     @MainActor
+    func testLocalPickerAndFilesCopiesPublishOnlyAfterInspection() async throws {
+        let fixture = try downloadFixture()
+        let (model, _) = fixture.launch()
+        let fm = FileManager.default
+        let input = fixture.root.appendingPathComponent("Demo App.ipa")
+        try fixture.makeIPA(at: input)
+        let bytes = try Data(contentsOf: input)
+        for move in [false, true] {
+            let app = try await model.importIPA(from: input, moveStagedFile: move)
+            XCTAssertEqual(app.ipaURL.lastPathComponent, "Demo_App.ipa")
+            XCTAssertNil(app.sourceHostname)
+            XCTAssertNil(app.sourceURL)
+            XCTAssertEqual(try Data(contentsOf: app.ipaURL), bytes)
+            XCTAssertEqual(fm.fileExists(atPath: input.path), !move)
+            model.flushPersistence()
+            XCTAssertTrue(try fm.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+        }
+        try Data([1, 2]).write(to: input)
+        do {
+            _ = try await model.importIPA(from: input)
+            XCTFail("An incomplete local copy was accepted")
+        } catch is IPAInspectorError {}
+        XCTAssertEqual(try Data(contentsOf: input), Data([1, 2]))
+        XCTAssertEqual(model.apps.count, 2)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+        let restored = try XCTUnwrap(fixture.store.load(keychainStore: InMemoryKeychainStore()))
+        XCTAssertEqual(restored.apps, model.apps)
+    }
+
+    @MainActor
+    func testPartialCopyCleanupDistinguishesUnfinishedAndVerifiedLocalFiles() async throws {
+        let fixture = try downloadFixture()
+        let fm = FileManager.default
+        let storage = try ManagedIPAStorage(store: fixture.store, temporary: temporaryDirectory())
+        let incomplete = PendingIPADownload(localFile: "Partial.ipa", id: UUID(), in: fixture.staging)
+        try Data([0]).write(to: incomplete.stagedURL)
+        let verified = PendingIPADownload(localFile: "Ready.ipa", id: UUID(), in: fixture.staging)
+        try fixture.makeIPA(at: verified.stagedURL)
+        let app = try await verified.prepareForLibrary(in: storage, context: nil)
+        // Reproduce the durable state just before the exclusive rename.
+        try fm.moveItem(at: app.ipaURL, to: verified.stagedURL)
+        XCTAssertEqual(storage.removeAbandonedFiles(
+            before: Date().addingTimeInterval(10), activeJobID: nil, includeStalePicks: true
+        ), 1)
+        XCTAssertFalse(fm.fileExists(atPath: incomplete.stagedURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: verified.stagedURL.path))
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [] }.value
+        model.flushPersistence()
+        XCTAssertEqual(model.apps, [app])
+        XCTAssertTrue(fm.fileExists(atPath: app.ipaURL.path))
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+    }
+
+    @MainActor
     func testPastedURLUsesTheManagedTransferAndRejectsHTTPFailureBeforeImport() async throws {
         let fixture = try downloadFixture()
         let input = fixture.root.appendingPathComponent("test.ipa")

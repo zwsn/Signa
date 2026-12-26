@@ -100,7 +100,7 @@ struct ManagedIPAStorage: Sendable {
     private static func predates(_ info: stat, _ cutoff: Date) -> Bool {
         // Use whole seconds conservatively: a close call can wait for the next launch.
         let limit = Int(cutoff.timeIntervalSince1970)
-        return info.st_birthtimespec.tv_sec < limit && info.st_mtimespec.tv_sec < limit
+        return info.st_birthtimespec.tv_sec < limit && info.st_mtimespec.tv_sec < limit && info.st_ctimespec.tv_sec < limit
     }
 
     /// No deep discovery walk. Only a confirmed, abandoned private work directory
@@ -108,7 +108,7 @@ struct ManagedIPAStorage: Sendable {
     @discardableResult
     func removeAbandonedFiles(before cutoff: Date, activeJobID: UUID?, includeStalePicks: Bool) -> Int {
         var removed = 0
-        for root in documents == support ? [signed] : [signed, legacySigned] {
+        for root in documents == support ? [signed, downloads] : [signed, legacySigned, downloads] {
             let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { continue }
             defer { close(fd) }
@@ -119,6 +119,12 @@ struct ManagedIPAStorage: Sendable {
                 var info = stat()
                 guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
                       info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, Self.predates(info, cutoff) else { continue }
+                if root == downloads {
+                    // A publication ticket means inspection succeeded. The file must
+                    // be replayed, not deleted, even if the last rename was interrupted.
+                    let marker = "\(id.uuidString).\(PendingIPADownload.ticketExtension)"
+                    guard fstatat(fd, marker, &info, AT_SYMLINK_NOFOLLOW) < 0, errno == ENOENT else { continue }
+                }
                 if unlinkat(fd, name, 0) == 0 { removed += 1 }
             }
         }
