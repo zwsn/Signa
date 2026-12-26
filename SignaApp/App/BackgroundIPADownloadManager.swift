@@ -69,6 +69,9 @@ final class BackgroundIPADownloadManager: NSObject {
     private var tasks: [String: URLSessionDownloadTask] = [:]
     private var completionHandler: (() -> Void)?
     private var finishedEvents = false
+    // Non-nil only during the one launch-time URLSession snapshot. Delegate callbacks
+    // may overtake the snapshot, including a task's terminal event.
+    private var endedDuringReconnect: Set<Int>?
     private nonisolated let state: DownloadDelegateState
     private var backgroundSession: URLSession?
 
@@ -91,7 +94,27 @@ final class BackgroundIPADownloadManager: NSObject {
         config.sessionSendsLaunchEvents = true
         config.waitsForConnectivity = true
         config.httpMaximumConnectionsPerHost = 4
-        backgroundSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        backgroundSession = session
+        reconnect { await session.allTasks }
+    }
+
+    @discardableResult
+    func reconnect(_ fetch: @escaping @MainActor () async -> [URLSessionTask]) -> Task<Void, Never> {
+        precondition(endedDuringReconnect == nil)
+        endedDuringReconnect = []
+        return Task { @MainActor in
+            let snapshot = await fetch()
+            for case let task as URLSessionDownloadTask in snapshot {
+                let id = task.taskIdentifier
+                guard task.state == .running || task.state == .suspended,
+                      endedDuringReconnect?.contains(id) == false, registrations[id] == nil,
+                      case .active(let context?) = registration(for: task) else { continue }
+                onProgress?(context, task.countOfBytesReceived, task.countOfBytesExpectedToReceive)
+            }
+            endedDuringReconnect = nil
+            finishEventsIfReady()
+        }
     }
 
     func registerBackgroundCompletionHandler(identifier: String, completionHandler: @escaping () -> Void) {
@@ -105,7 +128,7 @@ final class BackgroundIPADownloadManager: NSObject {
     }
 
     private func finishEventsIfReady() {
-        guard finishedEvents, let completionHandler, !state.hasPendingFiles else { return }
+        guard finishedEvents, let completionHandler, endedDuringReconnect == nil, !state.hasPendingFiles else { return }
         finishedEvents = false
         self.completionHandler = nil
         if let onFinishEvents {
@@ -140,7 +163,7 @@ final class BackgroundIPADownloadManager: NSObject {
     private func registration(for task: URLSessionDownloadTask) -> Registration {
         let id = task.taskIdentifier
         if let known = registrations[id] { return known }
-        // Reassociate a relaunched task lazily, with no extra launch-time IPC or on-disk ledger.
+        // The startup snapshot and the first delegate callback may arrive in either order.
         var context: SourceDownloadContext?
         if let description = task.taskDescription, let url = task.originalRequest?.url {
             context = onRestore?(description, url)
@@ -158,6 +181,7 @@ final class BackgroundIPADownloadManager: NSObject {
     }
 
     private func receive(_ task: URLSessionDownloadTask, result: Result<URL, Error>) {
+        endedDuringReconnect?.insert(task.taskIdentifier)
         let registration = registration(for: task)
         registrations.removeValue(forKey: task.taskIdentifier)
         guard case .active(let context) = registration else {
@@ -172,11 +196,13 @@ final class BackgroundIPADownloadManager: NSObject {
         case .success(let url):
             Task { @MainActor in
                 defer {
-                    if let context, tasks[context.key] === task { tasks.removeValue(forKey: context.key) }
+                    if let context, tasks[context.key]?.taskIdentifier == task.taskIdentifier {
+                        tasks.removeValue(forKey: context.key)
+                    }
                     state.releaseFile(url)
                     finishEventsIfReady()
                 }
-                if let context, tasks[context.key] !== task { return }
+                if let context, tasks[context.key]?.taskIdentifier != task.taskIdentifier { return }
                 await onComplete?(context, url)
             }
         }

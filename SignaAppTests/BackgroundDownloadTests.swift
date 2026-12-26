@@ -206,6 +206,60 @@ extension SignaAppTests {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    @MainActor
+    func testStartupReattachesExistingDownloadsWithoutAProgressCallbackOrNetworkRequest() async throws {
+        let manager = BackgroundIPADownloadManager(stagingRoot: try temporaryDirectory())
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.wireBackgroundDownloadCallbacks(manager)
+        model.sources = [try subscription("stable")]
+        let entry = try XCTUnwrap(model.sources[0].feed?.apps.first)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let first = session.downloadTask(with: entry.downloadURL)
+        let second = session.downloadTask(with: try XCTUnwrap(entry.versions.last?.downloadURL))
+        first.taskDescription = SourceDownloadContext(entry: entry, version: "2").taskDescription
+        second.taskDescription = SourceDownloadContext(entry: entry, version: "1").taskDescription
+
+        await manager.reconnect { [first, second, session.dataTask(with: entry.downloadURL)] }.value
+        let recovered = try XCTUnwrap(model.activeDownload(for: entry))
+        XCTAssertNil(recovered.fractionCompleted)
+        XCTAssertNotNil(model.activeDownload(for: entry, version: "1"))
+        XCTAssertEqual(first.state, .suspended, "Restoration must not start a replacement transfer")
+        XCTAssertFalse(try manager.startDownload(context: SourceDownloadContext(entry: entry, version: "2"), from: entry.downloadURL))
+        manager.cancelDownload(key: recovered.key)
+        XCTAssertNotEqual(first.state, .suspended)
+        XCTAssertEqual(second.state, .suspended)
+    }
+
+    @MainActor
+    func testTaskSnapshotCannotRewindProgressOrResurrectFinishedDownloads() async throws {
+        let manager = BackgroundIPADownloadManager(stagingRoot: try temporaryDirectory())
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.wireBackgroundDownloadCallbacks(manager)
+        model.sources = [try subscription("stable")]
+        let entry = try XCTUnwrap(model.sources[0].feed?.apps.first)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let active = session.downloadTask(with: entry.downloadURL)
+        let ended = session.downloadTask(with: try XCTUnwrap(entry.versions.last?.downloadURL))
+        active.taskDescription = SourceDownloadContext(entry: entry, version: "2").taskDescription
+        ended.taskDescription = SourceDownloadContext(entry: entry, version: "1").taskDescription
+        var finished = false
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) { finished = true }
+        await manager.reconnect {
+            manager.urlSession(session, downloadTask: active, didWriteData: 1, totalBytesWritten: 3, totalBytesExpectedToWrite: 4)
+            manager.urlSession(session, task: ended, didCompleteWithError: URLError(.timedOut))
+            manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+            await self.drainMainQueue()
+            XCTAssertFalse(finished)
+            return [active, ended]
+        }.value
+        XCTAssertTrue(finished)
+        XCTAssertEqual(model.activeDownload(for: entry)?.fractionCompleted, 0.75)
+        XCTAssertNil(model.activeDownload(for: entry, version: "1"))
+        XCTAssertNotNil(model.downloadErrors[model.downloadKey(for: entry, version: "1")])
+    }
+
     private func drainMainQueue() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
