@@ -201,8 +201,8 @@ public final class SignaAppViewModel {
 
     // Local Zero-Upload OTA install state
     public var otaRequestLogs: [RequestLogEntry] = []
-    public var isServingLocalOTA: Bool = false
-    public var lastOTAInstallURL: URL?
+    public private(set) var isServingLocalOTA: Bool = false
+    public private(set) var lastOTAInstallURL: URL?
 
     // Error feedback
     public var lastBannerError: String?
@@ -1191,6 +1191,7 @@ public final class SignaAppViewModel {
                 stopLocalServer()
             } else {
                 server.stop()
+                throw CancellationError()
             }
             if case LoopbackServerError.fileChanged = error { throw LocalOTAInstallError.unverifiedPackage }
             throw error
@@ -1241,9 +1242,17 @@ public final class SignaAppViewModel {
         return itmsURL
     }
 
-    public func markInstallHandedOffToiOS() {
-        guard isServingLocalOTA, activeSigningJob?.phase == .install else { return }
-        activeSigningJob?.sentToiOS = true
+    /// Resending the same IPA can reuse its signing job. Only the install URL
+    /// contains the per-session route UUID. Consume each openURL result once.
+    func handleInstallOpenResult(for installURL: URL, accepted: Bool) -> Bool {
+        guard isServingLocalOTA, lastOTAInstallURL == installURL,
+              activeSigningJob?.phase == .install, activeSigningJob?.sentToiOS == false else { return false }
+        if accepted {
+            activeSigningJob?.sentToiOS = true
+        } else {
+            stopLocalServer()
+        }
+        return true
     }
 
     public func stopLocalServer() {

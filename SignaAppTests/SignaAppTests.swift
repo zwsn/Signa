@@ -351,8 +351,8 @@ final class SignaAppTests: XCTestCase {
             let signed = try XCTUnwrap(model.apps.first)
             let jobID = try XCTUnwrap(model.activeSigningJob?.jobID)
             XCTAssertEqual(signed.fileSizeBytes, 3)
-            _ = try await model.prepareLocalOTAInstall(for: signed)
-            model.markInstallHandedOffToiOS()
+            let installURL = try await model.prepareLocalOTAInstall(for: signed)
+            XCTAssertTrue(model.handleInstallOpenResult(for: installURL, accepted: true))
             var job = try XCTUnwrap(model.activeSigningJob)
             XCTAssertEqual(job.jobID, jobID)
             XCTAssertEqual(job.fileSizeBytes, signed.fileSizeBytes)
@@ -361,6 +361,45 @@ final class SignaAppTests: XCTestCase {
             job.bytesTransferred = 3
             XCTAssertTrue(SignaLiveActivityState(from: job).transferCompleted)
         }
+    }
+
+    @MainActor
+    func testInstallOpenResultAffectsOnlyItsSessionEvenWhenResendingTheSameIPA() async throws {
+        let url = try temporaryDirectory().appendingPathComponent("same.ipa")
+        try Data([1, 2, 3]).write(to: url)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.customManifestWorkerURLString = "https://worker.example"
+        defer { model.stopLocalServer() }
+        let checks: [VerificationCheckKind] = [
+            .embeddedProfile, .teamAndCertificate, .codeSignature, .profileValidity,
+            .bundleIdentifierMatch, .extensionsIntegrity
+        ]
+        let item = ImportedAppItem(
+            displayName: "Demo", bundleIdentifier: "demo.app", version: "1", fileSizeBytes: 3,
+            ipaURL: url, isSigned: true, signedDate: Date(),
+            lastVerificationReport: VerificationReport(checks: checks.map { VerificationCheck(kind: $0, outcome: .passed(detail: "test")) })
+        )
+        let original = try await model.prepareLocalOTAInstall(for: item)
+        let jobID = try XCTUnwrap(model.activeSigningJob?.jobID)
+        let retry = try await model.prepareLocalOTAInstall(for: item)
+        XCTAssertEqual(model.activeSigningJob?.jobID, jobID)
+        XCTAssertNotEqual(original, retry)
+        XCTAssertFalse(model.handleInstallOpenResult(for: original, accepted: true))
+        XCTAssertEqual(model.activeSigningJob?.sentToiOS, false)
+        XCTAssertFalse(model.handleInstallOpenResult(for: original, accepted: false))
+        XCTAssertTrue(model.isServingLocalOTA)
+        XCTAssertEqual(model.lastOTAInstallURL, retry)
+
+        XCTAssertTrue(model.handleInstallOpenResult(for: retry, accepted: true))
+        XCTAssertEqual(model.activeSigningJob?.sentToiOS, true)
+        XCTAssertFalse(model.handleInstallOpenResult(for: retry, accepted: false))
+        XCTAssertTrue(model.isServingLocalOTA)
+        let rejected = try await model.prepareLocalOTAInstall(for: item)
+        XCTAssertTrue(model.handleInstallOpenResult(for: rejected, accepted: false))
+        XCTAssertFalse(model.isServingLocalOTA)
+        XCTAssertNil(model.lastOTAInstallURL)
+        XCTAssertFalse(model.handleInstallOpenResult(for: rejected, accepted: true))
+        XCTAssertEqual(model.activeSigningJob?.sentToiOS, false)
     }
 
     @MainActor

@@ -357,15 +357,18 @@ struct LocalInstallView: View {
             defer { preparing = false }
             do {
                 let itmsURL = try await model.prepareLocalOTAInstall(for: app)
+                guard model.lastOTAInstallURL == itmsURL else { return }
                 openURL(itmsURL) { accepted in
+                    guard model.handleInstallOpenResult(for: itmsURL, accepted: accepted) else { return }
                     if accepted {
-                        model.markInstallHandedOffToiOS()
                         sentToiOS = true
                     } else {
-                        model.stopLocalServer()
                         errorMessage = "iOS did not accept the install request."
                     }
                 }
+            } catch is CancellationError {
+                // The request was stopped or replaced before iOS could be contacted.
+                return
             } catch {
                 errorMessage = error.localizedDescription
             }
