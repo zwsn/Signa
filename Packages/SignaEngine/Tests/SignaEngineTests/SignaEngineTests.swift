@@ -296,6 +296,8 @@ final class SignaEngineTests: XCTestCase {
         ]
         try PropertyListSerialization.data(fromPropertyList: extInfo, format: .xml, options: 0)
             .write(to: extDir.appendingPathComponent("Info.plist"))
+        // Keeping this extension must replace an existing profile with the selected wildcard.
+        try provData.write(to: extDir.appendingPathComponent("embedded.mobileprovision"))
 
         let unsignedIPA = root.appendingPathComponent("Demo.ipa")
         try FastIPAArchive.archive(directory: appStage, to: unsignedIPA, compression: .store)

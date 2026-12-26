@@ -169,29 +169,11 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         } else {
             // Embed the matching provisioning profile inside every retained .appex BEFORE zsign signs
             // and generates _CodeSignature/CodeResources so both the extension seal and integrity check pass.
-            let retainedExtensions = (try? AppexInspector.inspectAppBundle(at: appBundleURL)) ?? []
-            for ext in retainedExtensions {
+            // The inspector already covers PlugIns, Extensions and Watch. A second
+            // Extensions scan would replace the same profile and its directory entry twice.
+            for ext in try AppexInspector.inspectAppBundle(at: appBundleURL) {
                 let extURL = appBundleURL.appendingPathComponent(ext.relativePath, isDirectory: true)
-                let extProvURL = extURL.appendingPathComponent("embedded.mobileprovision")
-                if fm.fileExists(atPath: extProvURL.path) {
-                    try? fm.removeItem(at: extProvURL)
-                }
-                try profileData.write(to: extProvURL, options: .atomic)
-            }
-            let altExtensionsDir = appBundleURL.appendingPathComponent("Extensions", isDirectory: true)
-            if fm.fileExists(atPath: altExtensionsDir.path),
-               let entries = try? fm.contentsOfDirectory(
-                   at: altExtensionsDir,
-                   includingPropertiesForKeys: [.isDirectoryKey],
-                   options: [.skipsHiddenFiles]
-               ) {
-                for entry in entries where entry.pathExtension.lowercased() == "appex" {
-                    let extProvURL = entry.appendingPathComponent("embedded.mobileprovision")
-                    if fm.fileExists(atPath: extProvURL.path) {
-                        try? fm.removeItem(at: extProvURL)
-                    }
-                    try profileData.write(to: extProvURL, options: .atomic)
-                }
+                try profileData.write(to: extURL.appendingPathComponent("embedded.mobileprovision"), options: .atomic)
             }
         }
 
