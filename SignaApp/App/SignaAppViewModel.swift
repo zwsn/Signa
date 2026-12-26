@@ -88,6 +88,7 @@ public struct PendingSigningEngine: SignaSigningEngineProtocol {
 
     public func sign(
         _ request: SigningRequest,
+        jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot {
         throw SigningEngineError.engineUnavailable
@@ -124,7 +125,7 @@ public final class SignaAppViewModel {
         activeIPAImport != nil
     }
     public var isSigningInProgress: Bool {
-        activeSigningRunToken != nil
+        activeSigningTask != nil
     }
     public var activeSigningJob: SigningJobSnapshot? {
         didSet {
@@ -221,7 +222,7 @@ public final class SignaAppViewModel {
     private let loopbackServer = LoopbackHTTPServer()
     private let liveActivityController = SignaLiveActivityController()
     private let deviceUDIDBox: LockedStringBox
-    private var activeSigningRunToken: UUID?
+    private var activeSigningTask: Task<Void, Never>?
     private var downloadActivityID: UUID?
     private var otaSessionToken: UUID?
     private var otaTimeoutTask: Task<Void, Never>?
@@ -1152,10 +1153,11 @@ public final class SignaAppViewModel {
     }
 
     public func startSigning(_ request: SigningRequest) async {
+        guard !isSigningInProgress, !Task.isCancelled else { return }
         lastBannerError = nil
-        let runToken = UUID()
-        activeSigningRunToken = runToken
-        let initial = SigningJobSnapshot(
+        let jobID = UUID()
+        activeSigningJob = SigningJobSnapshot(
+            jobID: jobID,
             appName: request.displayName,
             bundleIdentifier: request.bundleIdentifier,
             version: request.version,
@@ -1165,8 +1167,17 @@ public final class SignaAppViewModel {
             canCancel: true,
             transportUsed: .localZeroUpload
         )
-        activeSigningJob = initial
+        let task = Task { await performSigning(request, jobID: jobID) }
+        activeSigningTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
+    private func performSigning(_ request: SigningRequest, jobID: UUID) async {
+        defer { activeSigningTask = nil }
         let accessedDylibs = request.injectedDylibURLs.filter { $0.startAccessingSecurityScopedResource() }
         defer {
             for url in accessedDylibs {
@@ -1175,14 +1186,17 @@ public final class SignaAppViewModel {
         }
 
         do {
-            let finished = try await signingEngine.sign(request) { [weak self] snapshot in
+            try Task.checkCancellation()
+            let finished = try await signingEngine.sign(request, jobID: jobID) { [weak self] snapshot in
+                // The initial state and published result are already delivered by this method.
+                guard snapshot.signedIPAURL == nil, snapshot.phase != .unpack || snapshot.fractionCompleted > 0.05 else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.activeSigningRunToken == runToken else { return }
+                    guard let self, self.activeSigningJob?.jobID == jobID,
+                          self.activeSigningTask?.isCancelled == false else { return }
                     self.activeSigningJob = snapshot
                 }
             }
-            guard activeSigningRunToken == runToken else { return }
-            activeSigningRunToken = nil
+            // If publication won the cancellation race, keep the finished artifact indexed.
             activeSigningJob = finished
 
             if finished.verificationReport?.isVerified == true, let signedURL = finished.signedIPAURL {
@@ -1206,54 +1220,36 @@ public final class SignaAppViewModel {
                 apps.insert(signedItem, at: 0)
                 refreshStorageUsage()
             }
-        } catch SigningEngineError.preSignValidationFailed(let issue) {
-            guard activeSigningRunToken == runToken else { return }
-            activeSigningRunToken = nil
-            activeSigningJob?.phase = (issue == .missingIPAFile) ? .unpack : .prepare
-            activeSigningJob?.canCancel = false
-            activeSigningJob?.preSignIssue = issue
-            let message = SigningEngineError.preSignValidationFailed(issue).errorDescription
-            activeSigningJob?.errorMessage = message
-            lastBannerError = message
-        } catch SigningEngineError.verificationFailed(let report) {
-            guard activeSigningRunToken == runToken else { return }
-            activeSigningRunToken = nil
-            activeSigningJob?.phase = .verify
-            activeSigningJob?.canCancel = false
-            activeSigningJob?.verificationReport = report
-            let message = SigningEngineError.verificationFailed(report).errorDescription
-            activeSigningJob?.errorMessage = message
-            lastBannerError = message
-        } catch SigningEngineError.cancelled {
-            if activeSigningRunToken == runToken {
-                activeSigningRunToken = nil
-                activeSigningJob = nil
-            }
-        } catch is CancellationError {
-            if activeSigningRunToken == runToken {
-                activeSigningRunToken = nil
-                activeSigningJob = nil
-            }
         } catch {
-            guard activeSigningRunToken == runToken else { return }
-            activeSigningRunToken = nil
-            activeSigningJob?.canCancel = false
-            activeSigningJob?.errorMessage = error.localizedDescription
-            lastBannerError = error.localizedDescription
+            if Task.isCancelled || error is CancellationError || (error as? SigningEngineError) == .cancelled {
+                activeSigningJob = nil
+                return
+            }
+            var job = activeSigningJob
+            if case SigningEngineError.preSignValidationFailed(let issue) = error {
+                job?.phase = issue == .missingIPAFile ? .unpack : .prepare
+                job?.preSignIssue = issue
+            } else if case SigningEngineError.verificationFailed(let report) = error {
+                job?.phase = .verify
+                job?.verificationReport = report
+            }
+            job?.canCancel = false
+            job?.errorMessage = error.localizedDescription
+            activeSigningJob = job
+            lastBannerError = job?.errorMessage
         }
     }
 
     public func cancelActiveJob() async {
-        activeSigningRunToken = nil
-        if let jobID = activeSigningJob?.jobID {
-            await signingEngine.cancel(jobID: jobID)
-        }
-        stopLocalServer()
-        activeSigningJob = nil
+        guard let task = activeSigningTask, let jobID = activeSigningJob?.jobID else { return }
+        task.cancel()
+        await signingEngine.cancel(jobID: jobID)
+        // Keep staged files and security scopes alive until native work has actually stopped.
+        await task.value
     }
 
     public func dismissActiveSigningJob() {
-        activeSigningRunToken = nil
+        guard !isSigningInProgress else { return }
         stopLocalServer()
         activeSigningJob = nil
     }
@@ -1360,7 +1356,7 @@ public final class SignaAppViewModel {
         for app: ImportedAppItem,
         loopbackHost: LoopbackHost = .ipv4
     ) async throws -> URL {
-        guard activeSigningRunToken == nil else {
+        guard !isSigningInProgress else {
             throw LocalOTAInstallError.signingInProgress
         }
         guard app.isSigned, let report = app.lastVerificationReport, report.isVerified else {
@@ -2291,6 +2287,7 @@ private final class StreamingIPADownloadDelegate: NSObject, URLSessionDownloadDe
 private struct PreviewSigningEngine: SignaSigningEngineProtocol {
     func sign(
         _ request: SigningRequest,
+        jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot {
         let report = VerificationReport(checks: [
@@ -2303,6 +2300,7 @@ private struct PreviewSigningEngine: SignaSigningEngineProtocol {
             VerificationCheck(kind: .deviceEligibility, outcome: .passed(detail: "Authorized")),
         ])
         let snap = SigningJobSnapshot(
+            jobID: jobID,
             appName: request.displayName,
             bundleIdentifier: request.bundleIdentifier,
             version: request.version,

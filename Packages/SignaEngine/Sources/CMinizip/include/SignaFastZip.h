@@ -8,13 +8,16 @@
 extern "C" {
 #endif
 
-typedef void (*SignaZipProgressCallback)(uint64_t processed_entries, uint64_t total_entries, void *context);
+/// Invoked synchronously at each progress interval and at the last entry.
+/// Return nonzero to stop after the current entry. The context is never retained.
+typedef int (*SignaZipProgressCallback)(uint64_t processed_entries, uint64_t total_entries, void *context);
 
 /// High-throughput ZIP extractor preserving Unix symlinks and executable permissions while blocking ZIP-slip paths.
 /// Returns 0 on success, non-zero on error (with diagnostic written to err_buf).
 int signa_fast_unzip(
     const char *zip_path,
     const char *dest_dir,
+    uint64_t progress_interval,
     SignaZipProgressCallback progress_cb,
     void *context,
     char *err_buf,
@@ -29,6 +32,7 @@ int signa_fast_zip(
     const char *source_dir,
     const char *output_zip_path,
     int compression_level,
+    uint64_t progress_interval,
     SignaZipProgressCallback progress_cb,
     void *context,
     char *err_buf,

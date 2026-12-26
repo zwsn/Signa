@@ -142,6 +142,7 @@ static int ensure_parent_dir(const char *full_path) {
 int signa_fast_unzip(
     const char *zip_path,
     const char *dest_dir,
+    uint64_t progress_interval,
     SignaZipProgressCallback progress_cb,
     void *context,
     char *err_buf,
@@ -289,8 +290,10 @@ int signa_fast_unzip(
                 }
             }
 
-            if (progress_cb) {
-                progress_cb(i + 1, total, context);
+            if (progress_cb && (i + 1 == total || progress_interval <= 1 || (i + 1) % progress_interval == 0)
+                && progress_cb(i + 1, total, context)) {
+                rc = -1;
+                break;
             }
             if (i + 1 < total && unzGoToNextFile(uf) != UNZ_OK) {
                 set_error(err_buf, err_buf_len, "Failed advancing to next ZIP entry");
@@ -420,6 +423,7 @@ int signa_fast_zip(
     const char *source_dir,
     const char *output_zip_path,
     int compression_level,
+    uint64_t progress_interval,
     SignaZipProgressCallback progress_cb,
     void *context,
     char *err_buf,
@@ -560,8 +564,10 @@ int signa_fast_zip(
         if (rc != 0) {
             break;
         }
-        if (progress_cb) {
-            progress_cb((uint64_t)(i + 1), (uint64_t)list.count, context);
+        if (progress_cb && (i + 1 == list.count || progress_interval <= 1 || (i + 1) % progress_interval == 0)
+            && progress_cb((uint64_t)(i + 1), (uint64_t)list.count, context)) {
+            rc = -1;
+            break;
         }
     }
 

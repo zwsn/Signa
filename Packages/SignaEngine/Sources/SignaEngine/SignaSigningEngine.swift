@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SignaCore
 
 /// Serialized, thread-safe on-device signing engine built on MIT `zsign`, Apache-2.0 OpenSSL 3.6, and fast zlib `minizip`.
@@ -9,7 +10,8 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
     private let profileDataLoader: ProfileDataLoader
     private let signedOutputDirectory: URL
     private let deviceUDIDProvider: @Sendable () -> String?
-    private var cancelledJobs: Set<UUID> = []
+    // sign() stays serialized. Cancellation must not queue behind its synchronous native work.
+    private nonisolated let runningJob = OSAllocatedUnfairLock<UUID?>(initialState: nil)
 
     public init(
         keychainStore: KeychainStoreProtocol = KeychainCertificateStore(),
@@ -53,16 +55,18 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         }
     }
 
-    public func cancel(jobID: UUID) async {
-        cancelledJobs.insert(jobID)
+    public nonisolated func cancel(jobID: UUID) async {
+        runningJob.withLock { if $0 == jobID { $0 = nil } }
     }
 
     public func sign(
         _ request: SigningRequest,
+        jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot {
-        let jobID = UUID()
-        defer { cancelledJobs.remove(jobID) }
+        try Task.checkCancellation()
+        runningJob.withLock { $0 = jobID }
+        defer { runningJob.withLock { $0 = nil } }
 
         let fm = FileManager.default
         let workDir = fm.temporaryDirectory.appendingPathComponent("SignaWork-\(jobID.uuidString)", isDirectory: true)
@@ -99,8 +103,9 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             )
         }
 
+        let currentJob = runningJob
         func ensureNotCancelled() throws {
-            if cancelledJobs.contains(jobID) || Task.isCancelled {
+            if Task.isCancelled || currentJob.withLock({ $0 != jobID }) {
                 throw SigningEngineError.cancelled
             }
         }
@@ -111,12 +116,11 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         guard fm.fileExists(atPath: request.app.ipaURL.path) else {
             throw SigningEngineError.preSignValidationFailed(.missingIPAFile)
         }
-        try FastIPAArchive.extract(zipURL: request.app.ipaURL, to: unpackDir) { processed, total in
+        try FastIPAArchive.extract(zipURL: request.app.ipaURL, to: unpackDir, progressInterval: 25) { processed, total in
+            try ensureNotCancelled()
             guard total > 0 else { return }
-            if processed == total || processed % 25 == 0 {
-                let p = 0.05 + 0.25 * (Double(processed) / Double(total))
-                onProgress(snapshot(phase: .unpack, fraction: min(p, 0.30)))
-            }
+            let p = 0.05 + 0.25 * (Double(processed) / Double(total))
+            onProgress(snapshot(phase: .unpack, fraction: min(p, 0.30)))
         }
 
         // Phase 2: Prepare credentials, profile, icon, and locate Payload/*.app
@@ -129,6 +133,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         }
         // Ensure extracted read-only binaries/frameworks (e.g. 0555 frameworks) are writable before zsign opens them O_RDWR.
         try makeTreeWritable(at: appBundleURL)
+        try ensureNotCancelled()
 
         guard let p12Data = try keychainStore.loadSecret(account: "\(request.identity.sha256Fingerprint).p12") else {
             throw SigningEngineError.failed("Signing certificate private key (.p12) was not found in Keychain.")
@@ -226,6 +231,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             removeWatchApp: request.extensionPolicy == .removeAll,
             forceSign: true
         )
+        try ensureNotCancelled()
         do {
             try ZSignBridge.signFolder(invocation)
         } catch {
@@ -244,6 +250,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             ocspStatus: request.identity.ocspStatus,
             deviceUDID: deviceUDIDProvider()
         )
+        try ensureNotCancelled()
         onProgress(snapshot(phase: .verify, fraction: 0.84, canCancel: false, report: report))
 
         guard report.isVerified else {
@@ -264,13 +271,16 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         try fm.moveItem(at: payloadDir, to: stagedPayload)
 
         try Self.publishArchive(to: outURL, jobID: jobID) { partialURL in
-            try FastIPAArchive.archive(directory: archiveStage, to: partialURL, compression: compression) { processed, total in
+            try ensureNotCancelled()
+            try FastIPAArchive.archive(
+                directory: archiveStage, to: partialURL, compression: compression, progressInterval: 25
+            ) { processed, total in
+                try ensureNotCancelled()
                 guard total > 0 else { return }
-                if processed == total || processed % 25 == 0 {
-                    let p = 0.86 + 0.14 * (Double(processed) / Double(total))
-                    onProgress(snapshot(phase: .package, fraction: min(p, 1.0), canCancel: false, report: report))
-                }
+                let p = 0.86 + 0.14 * (Double(processed) / Double(total))
+                onProgress(snapshot(phase: .package, fraction: min(p, 1.0), canCancel: false, report: report))
             }
+            try ensureNotCancelled()
         }
 
         let finalSnap = snapshot(

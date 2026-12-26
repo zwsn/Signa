@@ -554,8 +554,18 @@ public enum SigningEngineError: LocalizedError, Equatable {
 public protocol SignaSigningEngineProtocol: Sendable {
     func sign(
         _ request: SigningRequest,
+        jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot
 
     func cancel(jobID: UUID) async
+}
+
+public extension SignaSigningEngineProtocol {
+    func sign(
+        _ request: SigningRequest,
+        onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+    ) async throws -> SigningJobSnapshot {
+        try await sign(request, jobID: UUID(), onProgress: onProgress)
+    }
 }

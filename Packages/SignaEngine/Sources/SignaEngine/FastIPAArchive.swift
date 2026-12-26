@@ -21,50 +21,47 @@ public enum FastArchiveError: LocalizedError, Equatable {
     }
 }
 
-private final class ProgressBox {
-    let handler: (UInt64, UInt64) -> Void
-    init(_ handler: @escaping (UInt64, UInt64) -> Void) {
-        self.handler = handler
+private struct ArchiveProgress {
+    let handler: (UInt64, UInt64) throws -> Void
+    var error: Error?
+
+    static func run(
+        _ handler: ((UInt64, UInt64) throws -> Void)?,
+        operation: (SignaZipProgressCallback?, UnsafeMutableRawPointer?) -> Int32
+    ) throws -> Int32 {
+        guard let handler else { return operation(nil, nil) }
+        var progress = ArchiveProgress(handler: handler)
+        let result = withUnsafeMutablePointer(to: &progress) { operation(zipProgressTrampoline, $0) }
+        if let error = progress.error { throw error }
+        return result
     }
 }
 
-private func zipProgressTrampoline(processed: UInt64, total: UInt64, context: UnsafeMutableRawPointer?) {
-    guard let context else { return }
-    let box = Unmanaged<ProgressBox>.fromOpaque(context).takeUnretainedValue()
-    box.handler(processed, total)
+private func zipProgressTrampoline(processed: UInt64, total: UInt64, context: UnsafeMutableRawPointer?) -> Int32 {
+    guard let progress = context?.assumingMemoryBound(to: ArchiveProgress.self) else { return 0 }
+    do {
+        try progress.pointee.handler(processed, total)
+        return 0
+    } catch {
+        progress.pointee.error = error
+        return 1
+    }
 }
 
 public enum FastIPAArchive {
     public static func extract(
         zipURL: URL,
         to destinationDir: URL,
-        onProgress: ((UInt64, UInt64) -> Void)? = nil
+        progressInterval: UInt64 = 1,
+        onProgress: ((UInt64, UInt64) throws -> Void)? = nil
     ) throws {
         var errBuf = [CChar](repeating: 0, count: 1024)
-        let box = onProgress.map(ProgressBox.init)
-        let ctx: UnsafeMutableRawPointer? = box.map { Unmanaged.passUnretained($0).toOpaque() }
-
-        let rc: Int32 = zipURL.withUnsafeFileSystemRepresentation { zipPath in
-            destinationDir.withUnsafeFileSystemRepresentation { destPath in
-                guard let zipPath, let destPath else { return -1 }
-                if box != nil {
-                    return signa_fast_unzip(
-                        zipPath,
-                        destPath,
-                        zipProgressTrampoline,
-                        ctx,
-                        &errBuf,
-                        errBuf.count
-                    )
+        let rc = try ArchiveProgress.run(onProgress) { callback, context in
+            zipURL.withUnsafeFileSystemRepresentation { zipPath in
+                destinationDir.withUnsafeFileSystemRepresentation { destPath in
+                    guard let zipPath, let destPath else { return -1 }
+                    return signa_fast_unzip(zipPath, destPath, progressInterval, callback, context, &errBuf, errBuf.count)
                 }
-                return signa_fast_unzip(
-                    zipPath,
-                    destPath,
-                    nil,
-                    nil,
-                    &errBuf,
-                    errBuf.count
-                )
             }
         }
         if rc != 0 {
@@ -77,7 +74,8 @@ public enum FastIPAArchive {
         directory: URL,
         to outputZipURL: URL,
         compression: FastArchiveCompression = .store,
-        onProgress: ((UInt64, UInt64) -> Void)? = nil
+        progressInterval: UInt64 = 1,
+        onProgress: ((UInt64, UInt64) throws -> Void)? = nil
     ) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: outputZipURL.path) {
@@ -89,32 +87,14 @@ public enum FastIPAArchive {
         }
 
         var errBuf = [CChar](repeating: 0, count: 1024)
-        let box = onProgress.map(ProgressBox.init)
-        let ctx: UnsafeMutableRawPointer? = box.map { Unmanaged.passUnretained($0).toOpaque() }
-
-        let rc: Int32 = directory.withUnsafeFileSystemRepresentation { srcPath in
-            outputZipURL.withUnsafeFileSystemRepresentation { outPath in
-                guard let srcPath, let outPath else { return -1 }
-                if box != nil {
+        let rc = try ArchiveProgress.run(onProgress) { callback, context in
+            directory.withUnsafeFileSystemRepresentation { srcPath in
+                outputZipURL.withUnsafeFileSystemRepresentation { outPath in
+                    guard let srcPath, let outPath else { return -1 }
                     return signa_fast_zip(
-                        srcPath,
-                        outPath,
-                        compression.rawValue,
-                        zipProgressTrampoline,
-                        ctx,
-                        &errBuf,
-                        errBuf.count
+                        srcPath, outPath, compression.rawValue, progressInterval, callback, context, &errBuf, errBuf.count
                     )
                 }
-                return signa_fast_zip(
-                    srcPath,
-                    outPath,
-                    compression.rawValue,
-                    nil,
-                    nil,
-                    &errBuf,
-                    errBuf.count
-                )
             }
         }
         if rc != 0 {

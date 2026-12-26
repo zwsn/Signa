@@ -118,6 +118,50 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testSigningCancellationReachesWorkAndUsesOneJobID() async throws {
+        actor WaitingEngine: SignaSigningEngineProtocol {
+            let started: XCTestExpectation
+            var startedID: UUID?
+            var cancelledID: UUID?
+            init(_ started: XCTestExpectation) { self.started = started }
+            func sign(
+                _ request: SigningRequest, jobID: UUID,
+                onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+            ) async throws -> SigningJobSnapshot {
+                startedID = jobID
+                started.fulfill()
+                try await Task.sleep(for: .seconds(3))
+                XCTFail("Work continued after cancellation")
+                throw SigningEngineError.engineUnavailable
+            }
+            func cancel(jobID: UUID) async { cancelledID = jobID }
+        }
+        let started = expectation(description: "sign started")
+        let engine = WaitingEngine(started)
+        let model = SignaAppViewModel(signingEngine: engine, keychainStore: InMemoryKeychainStore())
+        let sample = SignaAppViewModel.preview
+        let app = try XCTUnwrap(sample.apps.first)
+        let request = SigningRequest(
+            app: app, displayName: app.displayName, bundleIdentifier: app.bundleIdentifier, version: app.version,
+            identity: try XCTUnwrap(sample.selectedIdentity), profile: try XCTUnwrap(sample.selectedProfile)
+        )
+        let signing = Task { await model.startSigning(request) }
+        await fulfillment(of: [started], timeout: 2)
+        let jobID = try XCTUnwrap(model.activeSigningJob?.jobID)
+        let engineID = await engine.startedID
+        XCTAssertEqual(engineID, jobID)
+        await model.startSigning(request) // An overlapping start must not replace the running job.
+        await model.cancelActiveJob()
+        await signing.value
+        let cancelledID = await engine.cancelledID
+        XCTAssertEqual(cancelledID, jobID)
+        XCTAssertFalse(model.isSigningInProgress)
+        XCTAssertNil(model.activeSigningJob)
+        XCTAssertNil(model.lastBannerError)
+        XCTAssertTrue(model.apps.isEmpty)
+    }
+
+    @MainActor
     func testInjectedModelDoesNotSeedOrRefreshRealSources() {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         XCTAssertTrue(model.sources.isEmpty)

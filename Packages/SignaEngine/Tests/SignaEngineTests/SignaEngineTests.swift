@@ -100,6 +100,33 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["demo.ipa"])
     }
 
+    func testArchiveProgressBatchesAndStopsAtCancellation() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let input = root.appendingPathComponent("input")
+        let output = root.appendingPathComponent("output")
+        let zip = root.appendingPathComponent("demo.ipa")
+        try fm.createDirectory(at: input, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        for index in 0..<51 {
+            try Data([1]).write(to: input.appendingPathComponent(String(index)))
+        }
+        var counts: [UInt64] = []
+        try FastIPAArchive.archive(directory: input, to: zip, progressInterval: 25) { processed, _ in
+            counts.append(processed)
+        }
+        XCTAssertEqual(counts, [25, 50, 51])
+        XCTAssertThrowsError(try FastIPAArchive.extract(zipURL: zip, to: output, progressInterval: 25) { processed, _ in
+            XCTAssertEqual(processed, 25)
+            throw SigningEngineError.cancelled
+        }) { XCTAssertEqual($0 as? SigningEngineError, .cancelled) }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: output.path).count, 25)
+        XCTAssertThrowsError(try FastIPAArchive.archive(directory: input, to: zip) { processed, _ in
+            XCTAssertEqual(processed, 1)
+            throw CancellationError()
+        }) { XCTAssertTrue($0 is CancellationError) }
+    }
+
     func testAPFSCloneOrCopy() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("SignaCloneTest-\(UUID().uuidString)")
@@ -314,6 +341,31 @@ final class SignaEngineTests: XCTestCase {
                 lock.unlock()
             }
         }
+        // Hold the actor inside synchronous work. cancel(jobID:) must not queue behind it.
+        let cancelledID = UUID()
+        let entered = expectation(description: "entered signing actor")
+        let resume = DispatchSemaphore(value: 0)
+        let interrupted = Task {
+            try await engine.sign(req, jobID: cancelledID) { snapshot in
+                guard snapshot.phase == .unpack, snapshot.fractionCompleted == 0.05 else {
+                    return XCTFail("Unexpected progress after cancellation")
+                }
+                XCTAssertEqual(snapshot.jobID, cancelledID)
+                entered.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 3), .success)
+            }
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        await engine.cancel(jobID: cancelledID)
+        resume.signal()
+        do {
+            _ = try await interrupted.value
+            XCTFail("Sign should have stopped")
+        } catch {
+            XCTAssertEqual(error as? SigningEngineError, .cancelled)
+        }
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: signedDir.path).isEmpty)
+
         let collector = PhaseCollector()
         let result = try await engine.sign(req) { snap in
             collector.append(snap.phase)
