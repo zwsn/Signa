@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -381,6 +382,7 @@ static void path_list_free(PathList *list) {
 }
 
 static int collect_entries(const char *root_dir, const char *rel_dir, PathList *list) {
+    const size_t root_len = strlen(root_dir);
     char full_dir[PATH_MAX];
     int n = (rel_dir[0] == '\0')
         ? snprintf(full_dir, sizeof(full_dir), "%s", root_dir)
@@ -409,32 +411,34 @@ static int collect_entries(const char *root_dir, const char *rel_dir, PathList *
         n = (rel_dir[0] == '\0')
             ? snprintf(rel_path, sizeof(rel_path), "%s", ent->d_name)
             : snprintf(rel_path, sizeof(rel_path), "%s/%s", rel_dir, ent->d_name);
-        if (n < 0 || (size_t)n >= sizeof(rel_path)) {
+        // Also bound the absolute path the writer will construct later.
+        if (n < 0 || root_len + 1 + (size_t)n >= PATH_MAX) {
             rc = -1;
             break;
         }
 
-        char full_path[PATH_MAX];
-        n = snprintf(full_path, sizeof(full_path), "%s/%s", root_dir, rel_path);
-        if (n < 0 || (size_t)n >= sizeof(full_path)) {
-            rc = -1;
-            break;
-        }
-
-        struct stat st;
-        if (lstat(full_path, &st) != 0) {
-            rc = -1;
-            break;
-        }
-
-        if (S_ISDIR(st.st_mode)) {
-            char dir_entry[PATH_MAX];
-            snprintf(dir_entry, sizeof(dir_entry), "%s/", rel_path);
-            if (path_list_push(list, dir_entry) != 0 || collect_entries(root_dir, rel_path, list) != 0) {
+        // APFS normally supplies the type in readdir. The ZIP writer still stats
+        // each entry once for the exact metadata when it opens the archive.
+        unsigned char type = ent->d_type;
+        if (type == DT_UNKNOWN) {
+            struct stat st;
+            if (fstatat(dirfd(dir), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
                 rc = -1;
                 break;
             }
-        } else if (S_ISLNK(st.st_mode) || S_ISREG(st.st_mode)) {
+            type = IFTODT(st.st_mode);
+        }
+
+        if (type == DT_DIR) {
+            rel_path[n] = '/';
+            rel_path[n + 1] = '\0';
+            int pushed = path_list_push(list, rel_path);
+            rel_path[n] = '\0';
+            if (pushed != 0 || collect_entries(root_dir, rel_path, list) != 0) {
+                rc = -1;
+                break;
+            }
+        } else if (type == DT_LNK || type == DT_REG) {
             if (path_list_push(list, rel_path) != 0) {
                 rc = -1;
                 break;
