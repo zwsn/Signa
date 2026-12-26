@@ -30,77 +30,194 @@ final class SignaHTTPSOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate, @u
     }
 }
 
-/// Background-capable HTTPS-only IPA download manager with live progress and safe staging.
-/// Files are moved out of iOS's ephemeral `location` synchronously inside `didFinishDownloadingTo`
-/// before returning so downloads survive app suspension and backgrounding cleanly.
+/// Preserve the original lightweight task description across upgrades. Only the in-process
+/// key includes the feed endpoint; a private feed URL never goes into taskDescription.
+struct SourceDownloadContext: Sendable {
+    let key: String
+    let name: String
+    let bundleIdentifier: String
+    let hostname: String
+    let sourceURL: URL
+    let version: String
+
+    init(entry: SourceAppEntry, version: String) {
+        key = Self.key(for: entry, version: version)
+        name = entry.name
+        bundleIdentifier = entry.bundleIdentifier
+        hostname = entry.sourceHostname
+        sourceURL = entry.sourceURL
+        self.version = version
+    }
+
+    static func key(for entry: SourceAppEntry, version: String) -> String {
+        "\(entry.sourceURL.absoluteString)::\(entry.bundleIdentifier)::\(version)"
+    }
+
+    var taskDescription: String { "\(hostname)::\(bundleIdentifier)::\(version)" }
+
+    var initialState: SourceDownloadState {
+        SourceDownloadState(key: key, bundleIdentifier: bundleIdentifier, version: version, sourceHostname: hostname)
+    }
+
+    /// Called only for a task not created in this process. Never guess between two
+    /// channels sharing an IPA or attach a new feed version to an older download.
+    static func restore(description: String, originalURL: URL, sources: [SubscribedSource]) -> Self? {
+        var result: Self?
+        for source in sources {
+            guard description.hasPrefix("\(source.hostname)::"), let feed = source.feed else { continue }
+            let remainder = description.dropFirst(source.hostname.count + 2)
+            guard let separator = remainder.range(of: "::") else { continue }
+            let bundleID = remainder[..<separator.lowerBound]
+            let version = remainder[separator.upperBound...]
+            guard !bundleID.isEmpty, !version.isEmpty else { continue }
+            for entry in feed.apps where entry.bundleIdentifier == bundleID && entry.sourceURL == source.feedURL {
+                guard (entry.version == version && entry.downloadURL == originalURL)
+                        || entry.versions.contains(where: { $0.version == version && $0.downloadURL == originalURL })
+                else { continue }
+                if let result, result.sourceURL != source.feedURL { return nil }
+                result = Self(entry: entry, version: String(version))
+                break
+            }
+        }
+        return result
+    }
+}
+
+/// All task registrations, app callbacks and system completion handlers are MainActor-only.
+/// Delegate methods run on URLSession's private serial queue and enqueue terminal events in order.
 @MainActor
 final class BackgroundIPADownloadManager: NSObject {
     static let shared = BackgroundIPADownloadManager()
+    static let identifier = "\(Bundle.main.bundleIdentifier ?? "com.signa.app").ipa-downloads"
 
-    private let state = DownloadDelegateState()
-    private var completionHandlers: [String: () -> Void] = [:]
-    private var backgroundSession: URLSession!
-
-    var onProgress: ((_ key: String, _ bytesWritten: Int64, _ totalBytesExpected: Int64) -> Void)? {
-        get { state.getProgressHandler() }
-        set { state.setProgressHandler(newValue) }
+    private enum Registration {
+        case active(SourceDownloadContext?)
+        case cancelled
     }
+    private var registrations: [Int: Registration] = [:]
+    private var tasks: [String: URLSessionDownloadTask] = [:]
+    private var completionHandler: (() -> Void)?
+    private var finishedEvents = false
+    private nonisolated let state: DownloadDelegateState
+    private var backgroundSession: URLSession?
 
-    var onComplete: ((_ key: String, _ localFileURL: URL) -> Void)? {
-        get { state.getCompleteHandler() }
-        set { state.setCompleteHandler(newValue) }
-    }
+    var onRestore: ((String, URL) -> SourceDownloadContext?)?
+    var onProgress: ((SourceDownloadContext, Int64, Int64) -> Void)?
+    var onComplete: ((SourceDownloadContext?, URL) async -> Void)?
+    var onFailure: ((SourceDownloadContext?, Error) -> Void)?
+    var onFinishEvents: ((@escaping () -> Void) -> Void)?
 
-    var onFailure: ((_ key: String, _ error: Error) -> Void)? {
-        get { state.getFailureHandler() }
-        set { state.setFailureHandler(newValue) }
-    }
-
-    private override init() {
+    init(stagingRoot: URL? = nil) {
+        state = DownloadDelegateState(stagingRoot: stagingRoot)
         super.init()
-        let baseID = Bundle.main.bundleIdentifier ?? "com.signa.app"
-        let config = URLSessionConfiguration.background(withIdentifier: "\(baseID).ipa-downloads")
+    }
+
+    /// Reconnect only once the app has installed its callbacks, including on a background launch.
+    func activate() {
+        guard backgroundSession == nil else { return }
+        let config = URLSessionConfiguration.background(withIdentifier: Self.identifier)
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
         config.waitsForConnectivity = true
         config.httpMaximumConnectionsPerHost = 4
-        self.backgroundSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        backgroundSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 
     func registerBackgroundCompletionHandler(identifier: String, completionHandler: @escaping () -> Void) {
-        completionHandlers[identifier] = completionHandler
+        guard identifier == Self.identifier else { completionHandler(); return }
+        if let previous = self.completionHandler {
+            self.completionHandler = { previous(); completionHandler() }
+        } else {
+            self.completionHandler = completionHandler
+        }
+        finishEventsIfReady()
     }
 
-    fileprivate func flushCompletionHandler(for identifier: String) {
-        if let handler = completionHandlers.removeValue(forKey: identifier) {
-            handler()
+    private func finishEventsIfReady() {
+        guard finishedEvents, let completionHandler, !state.hasPendingFiles else { return }
+        finishedEvents = false
+        self.completionHandler = nil
+        if let onFinishEvents {
+            onFinishEvents(completionHandler)
+        } else {
+            completionHandler()
         }
     }
 
-    func startDownload(key: String, from url: URL) throws {
+    func startDownload(context: SourceDownloadContext, from url: URL) throws -> Bool {
+        guard tasks[context.key] == nil else { return false }
         let verified = try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
-        if state.hasTask(for: key) {
-            return
-        }
+        guard let backgroundSession else { throw URLError(.backgroundSessionWasDisconnected) }
         var request = URLRequest(url: verified)
         request.timeoutInterval = 300
         let task = backgroundSession.downloadTask(with: request)
-        task.taskDescription = key
-        state.register(task: task, key: key)
+        task.taskDescription = context.taskDescription
+        registrations[task.taskIdentifier] = .active(context)
+        tasks[context.key] = task
         task.resume()
+        return true
     }
 
     func cancelDownload(key: String) {
-        guard let task = state.removeTask(for: key) else { return }
-        task.cancel()
+        guard let task = tasks.removeValue(forKey: key) else { return }
+        if registrations[task.taskIdentifier] != nil {
+            registrations[task.taskIdentifier] = .cancelled
+            task.cancel()
+        }
+    }
+
+    private func registration(for task: URLSessionDownloadTask) -> Registration {
+        let id = task.taskIdentifier
+        if let known = registrations[id] { return known }
+        // Reassociate a relaunched task lazily, with no extra launch-time IPC or on-disk ledger.
+        var context: SourceDownloadContext?
+        if let description = task.taskDescription, let url = task.originalRequest?.url {
+            context = onRestore?(description, url)
+        }
+        if let context {
+            guard tasks[context.key] == nil else {
+                registrations[id] = .cancelled
+                task.cancel()
+                return .cancelled
+            }
+            tasks[context.key] = task
+        }
+        registrations[id] = .active(context)
+        return .active(context)
+    }
+
+    private func receive(_ task: URLSessionDownloadTask, result: Result<URL, Error>) {
+        let registration = registration(for: task)
+        registrations.removeValue(forKey: task.taskIdentifier)
+        guard case .active(let context) = registration else {
+            if case .success(let url) = result { state.releaseFile(url) }
+            finishEventsIfReady()
+            return
+        }
+        switch result {
+        case .failure(let error):
+            if let context { tasks.removeValue(forKey: context.key) }
+            onFailure?(context, error)
+        case .success(let url):
+            Task { @MainActor in
+                defer {
+                    if let context, tasks[context.key] === task { tasks.removeValue(forKey: context.key) }
+                    state.releaseFile(url)
+                    finishEventsIfReady()
+                }
+                if let context, tasks[context.key] !== task { return }
+                await onComplete?(context, url)
+            }
+        }
+    }
+
+    func clearStagingIfIdle() {
+        state.clearStagingIfIdle()
     }
 
     nonisolated static func stagingDirectory() throws -> URL {
         let base = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         )
         let dir = base.appendingPathComponent("Signa/Downloads", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -108,127 +225,80 @@ final class BackgroundIPADownloadManager: NSObject {
     }
 }
 
+/// Per-task data is confined to the session's serial delegate queue. Only staged file
+/// ownership crosses queues; cache clearing must never race a move or an import.
 private final class DownloadDelegateState: @unchecked Sendable {
+    private var outcomes: [Int: Result<URL, Error>] = [:]
+    private var lastProgressEmit: [Int: ContinuousClock.Instant] = [:]
+    private let stagingRoot: URL?
     private let lock = NSLock()
-    private var taskIDToKey: [Int: String] = [:]
-    private var keyToTask: [String: URLSessionDownloadTask] = [:]
-    private var blockedRedirects: [Int: String] = [:]
-    private var completedTaskIDs: Set<Int> = []
-    private var lastProgressEmit: [String: ContinuousClock.Instant] = [:]
-    private var progressHandler: (@MainActor (_ key: String, _ bytesWritten: Int64, _ totalBytesExpected: Int64) -> Void)?
-    private var completeHandler: (@MainActor (_ key: String, _ localFileURL: URL) -> Void)?
-    private var failureHandler: (@MainActor (_ key: String, _ error: Error) -> Void)?
+    private var pendingFiles = 0
 
-    func setProgressHandler(_ handler: (@MainActor (String, Int64, Int64) -> Void)?) {
-        lock.lock()
-        progressHandler = handler
-        lock.unlock()
+    init(stagingRoot: URL?) { self.stagingRoot = stagingRoot }
+
+    var hasPendingFiles: Bool {
+        lock.withLock { pendingFiles != 0 }
     }
 
-    func getProgressHandler() -> (@MainActor (String, Int64, Int64) -> Void)? {
-        lock.lock()
-        defer { lock.unlock() }
-        return progressHandler
-    }
-
-    func setCompleteHandler(_ handler: (@MainActor (String, URL) -> Void)?) {
-        lock.lock()
-        completeHandler = handler
-        lock.unlock()
-    }
-
-    func getCompleteHandler() -> (@MainActor (String, URL) -> Void)? {
-        lock.lock()
-        defer { lock.unlock() }
-        return completeHandler
-    }
-
-    func setFailureHandler(_ handler: (@MainActor (String, Error) -> Void)?) {
-        lock.lock()
-        failureHandler = handler
-        lock.unlock()
-    }
-
-    func getFailureHandler() -> (@MainActor (String, Error) -> Void)? {
-        lock.lock()
-        defer { lock.unlock() }
-        return failureHandler
-    }
-
-    func hasTask(for key: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return keyToTask[key] != nil
-    }
-
-    func register(task: URLSessionDownloadTask, key: String) {
-        lock.lock()
-        taskIDToKey[task.taskIdentifier] = key
-        keyToTask[key] = task
-        lock.unlock()
-    }
-
-    func removeTask(for key: String) -> URLSessionDownloadTask? {
-        lock.lock()
-        defer { lock.unlock() }
-        lastProgressEmit.removeValue(forKey: key)
-        guard let task = keyToTask.removeValue(forKey: key) else { return nil }
-        taskIDToKey.removeValue(forKey: task.taskIdentifier)
-        blockedRedirects.removeValue(forKey: task.taskIdentifier)
-        completedTaskIDs.insert(task.taskIdentifier)
-        return task
-    }
-
-    func shouldEmitProgress(for key: String, bytesWritten: Int64, totalExpected: Int64) -> Bool {
+    func shouldEmitProgress(id: Int, bytesWritten: Int64, totalExpected: Int64) -> Bool {
         let now = ContinuousClock.now
-        lock.lock()
-        defer { lock.unlock() }
-        if totalExpected > 0 && bytesWritten >= totalExpected {
-            lastProgressEmit[key] = now
-            return true
+        if !(totalExpected > 0 && bytesWritten >= totalExpected),
+           let previous = lastProgressEmit[id], now - previous < .milliseconds(80) {
+            return false
         }
-        guard let previous = lastProgressEmit[key] else {
-            lastProgressEmit[key] = now
-            return true
-        }
-        if now - previous >= .milliseconds(80) {
-            lastProgressEmit[key] = now
-            return true
-        }
-        return false
+        lastProgressEmit[id] = now
+        return true
     }
 
-    func key(for task: URLSessionTask) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return taskIDToKey[task.taskIdentifier] ?? task.taskDescription
+    func block(id: Int, url: String) {
+        outcomes[id] = .failure(SourceParserError.insecureSchemeBlocked(url))
     }
 
-    func recordBlockedRedirect(taskID: Int, url: String) {
-        lock.lock()
-        blockedRedirects[taskID] = url
-        lock.unlock()
-    }
-
-    func consumeBlockedRedirect(taskID: Int) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return blockedRedirects.removeValue(forKey: taskID)
-    }
-
-    func markHandledAndDetach(task: URLSessionTask) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        if completedTaskIDs.contains(task.taskIdentifier) {
-            return nil
+    func stage(task: URLSessionDownloadTask, location: URL) {
+        let id = task.taskIdentifier
+        guard outcomes[id] == nil else { return }
+        outcomes[id] = Result {
+            if let http = task.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw SignaNetworkError.httpStatus(http.statusCode)
+            }
+            if let finalURL = task.response?.url, finalURL.scheme?.lowercased() != "https" {
+                throw SourceParserError.insecureSchemeBlocked(finalURL.absoluteString)
+            }
+            // URLSession removes location when this callback returns. Claim the file synchronously.
+            return try lock.withLock {
+                let dir = try stagingRoot ?? BackgroundIPADownloadManager.stagingDirectory()
+                let destination = dir.appendingPathComponent("\(UUID().uuidString).ipa")
+                try FileManager.default.moveItem(at: location, to: destination)
+                pendingFiles += 1
+                return destination
+            }
         }
-        completedTaskIDs.insert(task.taskIdentifier)
-        let key = taskIDToKey.removeValue(forKey: task.taskIdentifier) ?? task.taskDescription
-        if let key {
-            keyToTask.removeValue(forKey: key)
-            lastProgressEmit.removeValue(forKey: key)
+    }
+
+    /// didCompleteWithError is the single terminal event, including after a successful stage.
+    func finish(id: Int, error: Error?) -> Result<URL, Error> {
+        lastProgressEmit.removeValue(forKey: id)
+        guard let result = outcomes.removeValue(forKey: id) else {
+            return .failure(error ?? URLError(.cannotCreateFile))
         }
-        return key
+        if let error, case .success(let url) = result {
+            releaseFile(url)
+            return .failure(error)
+        }
+        return result
+    }
+
+    func releaseFile(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        lock.withLock { pendingFiles -= 1 }
+    }
+
+    func clearStagingIfIdle() {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        guard pendingFiles == 0, let dir = try? stagingRoot ?? BackgroundIPADownloadManager.stagingDirectory() else { return }
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 }
 
@@ -241,7 +311,7 @@ extension BackgroundIPADownloadManager: URLSessionDownloadDelegate {
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         guard request.url?.scheme?.lowercased() == "https" else {
-            state.recordBlockedRedirect(taskID: task.taskIdentifier, url: request.url?.absoluteString ?? "http")
+            state.block(id: task.taskIdentifier, url: request.url?.absoluteString ?? "http")
             completionHandler(nil)
             return
         }
@@ -255,13 +325,12 @@ extension BackgroundIPADownloadManager: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let key = state.key(for: downloadTask),
-              let handler = state.getProgressHandler(),
-              state.shouldEmitProgress(for: key, bytesWritten: totalBytesWritten, totalExpected: totalBytesExpectedToWrite) else {
-            return
-        }
-        Task { @MainActor in
-            handler(key, totalBytesWritten, totalBytesExpectedToWrite)
+        guard state.shouldEmitProgress(
+            id: downloadTask.taskIdentifier, bytesWritten: totalBytesWritten, totalExpected: totalBytesExpectedToWrite
+        ) else { return }
+        DispatchQueue.main.async {
+            guard case .active(let context?) = self.registration(for: downloadTask) else { return }
+            self.onProgress?(context, totalBytesWritten, totalBytesExpectedToWrite)
         }
     }
 
@@ -270,42 +339,7 @@ extension BackgroundIPADownloadManager: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let key = state.markHandledAndDetach(task: downloadTask) else {
-            return
-        }
-        if let blocked = state.consumeBlockedRedirect(taskID: downloadTask.taskIdentifier) {
-            if let failure = state.getFailureHandler() {
-                Task { @MainActor in failure(key, SourceParserError.insecureSchemeBlocked(blocked)) }
-            }
-            return
-        }
-        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            let code = http.statusCode
-            if let failure = state.getFailureHandler() {
-                Task { @MainActor in failure(key, SignaNetworkError.httpStatus(code)) }
-            }
-            return
-        }
-        if let finalURL = downloadTask.response?.url, finalURL.scheme?.lowercased() != "https" {
-            let raw = finalURL.absoluteString
-            if let failure = state.getFailureHandler() {
-                Task { @MainActor in failure(key, SourceParserError.insecureSchemeBlocked(raw)) }
-            }
-            return
-        }
-
-        do {
-            let dir = try Self.stagingDirectory()
-            let destURL = dir.appendingPathComponent("\(UUID().uuidString).ipa")
-            try FileManager.default.moveItem(at: location, to: destURL)
-            if let complete = state.getCompleteHandler() {
-                Task { @MainActor in complete(key, destURL) }
-            }
-        } catch {
-            if let failure = state.getFailureHandler() {
-                Task { @MainActor in failure(key, error) }
-            }
-        }
+        state.stage(task: downloadTask, location: location)
     }
 
     nonisolated func urlSession(
@@ -313,30 +347,15 @@ extension BackgroundIPADownloadManager: URLSessionDownloadDelegate {
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        guard let key = state.markHandledAndDetach(task: task) else {
-            return
-        }
-        if let blocked = state.consumeBlockedRedirect(taskID: task.taskIdentifier) {
-            if let failure = state.getFailureHandler() {
-                Task { @MainActor in failure(key, SourceParserError.insecureSchemeBlocked(blocked)) }
-            }
-            return
-        }
-        if let error {
-            let nsErr = error as NSError
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                return
-            }
-            if let failure = state.getFailureHandler() {
-                Task { @MainActor in failure(key, error) }
-            }
-        }
+        guard let download = task as? URLSessionDownloadTask else { return }
+        let result = state.finish(id: task.taskIdentifier, error: error)
+        DispatchQueue.main.async { self.receive(download, result: result) }
     }
 
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        guard let identifier = session.configuration.identifier else { return }
-        Task { @MainActor in
-            BackgroundIPADownloadManager.shared.flushCompletionHandler(for: identifier)
+        DispatchQueue.main.async {
+            self.finishedEvents = true
+            self.finishEventsIfReady()
         }
     }
 }

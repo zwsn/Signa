@@ -1,0 +1,173 @@
+import Foundation
+import SignaCore
+import XCTest
+
+extension SignaAppTests {
+    private func subscription(_ channel: String, oldIPA: String = "old") throws -> SubscribedSource {
+        let url = URL(string: "https://feed.example/index?channel=\(channel)")!
+        let data = Data("""
+        {"apps":[{"name":"Demo","bundleIdentifier":"example.demo","versions":[
+            {"version":"2","downloadURL":"https://cdn.example/latest.ipa"},
+            {"version":"1","downloadURL":"https://cdn.example/\(oldIPA).ipa"}
+        ]}]}
+        """.utf8)
+        let feed = try UniversalSourceParser.parse(data: data, sourceURL: url)
+        return SubscribedSource(feedURL: url, hostname: feed.sourceHostname, name: channel, feed: feed)
+    }
+
+    @MainActor
+    func testRelaunchedDownloadRestoresOnlyUnambiguousVersionAndURL() throws {
+        let a = try subscription("stable")
+        let b = try subscription("beta", oldIPA: "beta")
+        let entry = try XCTUnwrap(a.feed?.apps.first)
+        let context = SourceDownloadContext(entry: entry, version: "1")
+        let other = SourceDownloadContext(entry: try XCTUnwrap(b.feed?.apps.first), version: "1")
+        let url = try XCTUnwrap(entry.versions.last?.downloadURL)
+        XCTAssertNotEqual(context.key, other.key)
+        XCTAssertFalse(context.taskDescription.contains("channel"))
+        func restore(_ url: URL, _ sources: [SubscribedSource]) -> SourceDownloadContext? {
+            SourceDownloadContext.restore(description: context.taskDescription, originalURL: url, sources: sources)
+        }
+        let restored = try XCTUnwrap(restore(url, [b, a]))
+        XCTAssertEqual(restored.sourceURL, a.feedURL)
+        XCTAssertEqual(restored.version, "1")
+        XCTAssertEqual(restored.key, context.key)
+        XCTAssertNil(restore(url, [b]))
+        XCTAssertNil(restore(entry.downloadURL, [a]))
+        XCTAssertNil(restore(url, [a, try subscription("same-asset")]))
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.activeDownloads[context.key] = context.initialState
+        XCTAssertNil(model.activeDownload(for: try XCTUnwrap(b.feed?.apps.first), version: "1"))
+        XCTAssertEqual(model.activeDownload(for: entry, version: "1")?.key, context.key)
+    }
+
+    @MainActor
+    func testBackgroundCompletionWaitsForStagedImportAndStateWrite() async throws {
+        let staging = try temporaryDirectory()
+        let root = try temporaryDirectory()
+        let keys = InMemoryKeychainStore()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        let manager = BackgroundIPADownloadManager(stagingRoot: staging)
+        model.wireBackgroundDownloadCallbacks(manager)
+        model.sources = [try subscription("stable")]
+        let entry = try XCTUnwrap(model.sources[0].feed?.apps.first)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        // Never resume a real request. Deliver the system callbacks ourselves.
+        let task = session.downloadTask(with: entry.downloadURL)
+        task.taskDescription = SourceDownloadContext(entry: entry, version: "2").taskDescription
+        let location = root.appendingPathComponent("temporary-download")
+        try Data([1, 2, 3]).write(to: location)
+        let importing = expectation(description: "import started")
+        let finished = expectation(description: "background callback after save")
+        var resume: CheckedContinuation<Void, Never>?
+        var completionCount = 0
+        manager.onComplete = { context, file in
+            XCTAssertEqual(context?.sourceURL, entry.sourceURL)
+            await withCheckedContinuation { continuation in
+                resume = continuation
+                importing.fulfill()
+            }
+            let saved = root.appendingPathComponent("saved.ipa")
+            do {
+                try FileManager.default.moveItem(at: file, to: saved)
+            } catch {
+                XCTFail("Staged file disappeared during import: \(error)")
+            }
+            model.apps = [ImportedAppItem(
+                displayName: entry.name, bundleIdentifier: entry.bundleIdentifier, version: entry.version,
+                fileSizeBytes: 3, ipaURL: saved, sourceURL: context?.sourceURL
+            )]
+        }
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) {
+            completionCount += 1
+            finished.fulfill()
+        }
+        manager.urlSession(session, downloadTask: task, didFinishDownloadingTo: location)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.path))
+        manager.urlSession(session, task: task, didCompleteWithError: nil)
+        manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        await fulfillment(of: [importing], timeout: 2)
+        manager.clearStagingIfIdle()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path).count, 1)
+        XCTAssertEqual(completionCount, 0)
+        resume?.resume()
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(completionCount, 1)
+        XCTAssertEqual(try store.load(keychainStore: keys)?.apps.first?.sourceURL, entry.sourceURL)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
+    @MainActor
+    func testCancelledRestoredTaskCannotConsumeReplacementAndLateHandlerIsDelivered() async throws {
+        let staging = try temporaryDirectory()
+        let manager = BackgroundIPADownloadManager(stagingRoot: staging)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.wireBackgroundDownloadCallbacks(manager)
+        model.sources = [try subscription("stable")]
+        let entry = try XCTUnwrap(model.sources[0].feed?.apps.first)
+        let context = SourceDownloadContext(entry: entry, version: entry.version)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let first = session.downloadTask(with: entry.downloadURL)
+        let second = session.downloadTask(with: entry.downloadURL)
+        first.taskDescription = context.taskDescription
+        second.taskDescription = context.taskDescription
+        manager.onComplete = { _, _ in XCTFail("Cancelled import") }
+        manager.urlSession(session, downloadTask: first, didWriteData: 1, totalBytesWritten: 1, totalBytesExpectedToWrite: 4)
+        await drainMainQueue()
+        XCTAssertEqual(model.activeDownload(for: entry)?.fractionCompleted, 0.25)
+        manager.cancelDownload(key: context.key)
+        model.activeDownloads.removeAll()
+        manager.urlSession(session, downloadTask: second, didWriteData: 2, totalBytesWritten: 2, totalBytesExpectedToWrite: 4)
+        let location = staging.appendingPathComponent("old-download")
+        try Data([3]).write(to: location)
+        manager.urlSession(session, downloadTask: first, didFinishDownloadingTo: location)
+        manager.urlSession(session, task: first, didCompleteWithError: nil)
+        await drainMainQueue()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+        XCTAssertEqual(model.activeDownload(for: entry)?.fractionCompleted, 0.5)
+        XCTAssertTrue(model.downloadErrors.isEmpty)
+        manager.urlSession(session, task: second, didCompleteWithError: URLError(.timedOut))
+        manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        await drainMainQueue()
+        XCTAssertNil(model.activeDownload(for: entry))
+        XCTAssertNotNil(model.downloadErrors[context.key])
+        var calls = 0
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) { calls += 1 }
+        XCTAssertEqual(calls, 1)
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) { calls += 1 }
+        XCTAssertEqual(calls, 1, "A previous event cannot satisfy the next batch")
+        manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        await drainMainQueue()
+        XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor
+    func testFailedTerminalEventReclaimsTheStagedFileWithoutImport() async throws {
+        let directory = try temporaryDirectory()
+        let manager = BackgroundIPADownloadManager(stagingRoot: directory)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: URL(string: "https://cdn.example/demo.ipa")!)
+        let location = directory.appendingPathComponent("unfinished")
+        try Data([0]).write(to: location)
+        var errors = [URLError.Code]()
+        manager.onComplete = { _, _ in XCTFail("Network error reported as success") }
+        manager.onFailure = { _, error in
+            if let error = error as? URLError { errors.append(error.code) }
+        }
+        manager.urlSession(session, downloadTask: task, didFinishDownloadingTo: location)
+        manager.urlSession(session, task: task, didCompleteWithError: URLError(.networkConnectionLost))
+        await drainMainQueue()
+        XCTAssertEqual(errors, [.networkConnectionLost])
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    private func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+}

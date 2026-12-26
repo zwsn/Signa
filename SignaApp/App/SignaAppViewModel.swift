@@ -226,17 +226,11 @@ public final class SignaAppViewModel {
     private var downloadActivityID: UUID?
     private var otaSessionToken: UUID?
     private var otaTimeoutTask: Task<Void, Never>?
-    private var pendingDownloadContexts: [String: SourceDownloadContext] = [:]
     private var storageRefreshGeneration: UInt64 = 0
     private static let localOTAHostingTimeoutSeconds: Int = 180
     #if canImport(UIKit)
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
-
-    private struct SourceDownloadContext {
-        let entry: SourceAppEntry
-        let version: String
-    }
 
     public convenience init(
         signingEngine: SignaSigningEngineProtocol? = nil,
@@ -256,7 +250,8 @@ public final class SignaAppViewModel {
         )
         if shouldPersist {
             if stateStore != nil { seedOfficialSourceIfNeeded() }
-            wireBackgroundDownloadCallbacks()
+            wireBackgroundDownloadCallbacks(.shared)
+            BackgroundIPADownloadManager.shared.activate()
             refreshStorageUsage()
         }
     }
@@ -340,64 +335,58 @@ public final class SignaAppViewModel {
         persistState()
     }
 
-    private func wireBackgroundDownloadCallbacks() {
-        let manager = BackgroundIPADownloadManager.shared
-        manager.onProgress = { [weak self] key, bytesWritten, totalExpected in
+    func wireBackgroundDownloadCallbacks(_ manager: BackgroundIPADownloadManager) {
+        manager.onRestore = { [weak self] description, originalURL in
+            guard let self else { return nil }
+            return SourceDownloadContext.restore(description: description, originalURL: originalURL, sources: self.sources)
+        }
+        manager.onProgress = { [weak self] context, bytesWritten, totalExpected in
             guard let self else { return }
-            let fraction: Double? = totalExpected > 0 ? min(max(Double(bytesWritten) / Double(totalExpected), 0), 1) : nil
-            if var state = self.activeDownloads[key] {
-                state.bytesWritten = bytesWritten
-                state.totalBytesExpected = totalExpected
-                state.fractionCompleted = fraction
-                self.activeDownloads[key] = state
-                self.syncLiveActivity()
+            var state = self.activeDownloads[context.key] ?? context.initialState
+            state.bytesWritten = bytesWritten
+            state.totalBytesExpected = totalExpected
+            state.fractionCompleted = totalExpected > 0 ? min(max(Double(bytesWritten) / Double(totalExpected), 0), 1) : nil
+            self.activeDownloads[context.key] = state
+            self.syncLiveActivity()
+        }
+        manager.onComplete = { [weak self] context, stagedFileURL in
+            guard let self else { return }
+            if let context {
+                self.activeDownloads.removeValue(forKey: context.key)
+                self.downloadErrors.removeValue(forKey: context.key)
+            }
+            if !self.activeDownloads.isEmpty { self.syncLiveActivity() }
+            do {
+                let metadata = context.map { (hostname: $0.hostname, sourceURL: $0.sourceURL, version: $0.version) }
+                let imported = try await self.importIPA(
+                    from: stagedFileURL, moveStagedFile: true, showImportCard: false, sourceMetadata: metadata
+                )
+                self.syncLiveActivity(completedDownloadName: context?.name ?? imported.displayName)
+                SignaHaptics.downloadCompleted()
+            } catch {
+                self.failSourceDownload(context, error: error)
             }
         }
-        manager.onComplete = { [weak self] key, stagedFileURL in
-            guard let self else { return }
-            let ctx = self.pendingDownloadContexts.removeValue(forKey: key)
-            self.activeDownloads.removeValue(forKey: key)
-            self.downloadErrors.removeValue(forKey: key)
-            if !self.activeDownloads.isEmpty {
-                self.syncLiveActivity()
-            }
-            Task { @MainActor [weak self] in
-                guard let self else {
-                    try? FileManager.default.removeItem(at: stagedFileURL)
-                    return
-                }
-                defer {
-                    if FileManager.default.fileExists(atPath: stagedFileURL.path) {
-                        try? FileManager.default.removeItem(at: stagedFileURL)
-                    }
-                }
-                do {
-                    let metadata = ctx.map { (hostname: $0.entry.sourceHostname, sourceURL: $0.entry.sourceURL, version: $0.version) }
-                    let imported = try await self.importIPA(
-                        from: stagedFileURL,
-                        moveStagedFile: true,
-                        showImportCard: false,
-                        sourceMetadata: metadata
-                    )
-                    self.syncLiveActivity(completedDownloadName: ctx?.entry.name ?? imported.displayName)
-                    SignaHaptics.downloadCompleted()
-                } catch {
-                    self.downloadErrors[key] = error.localizedDescription
-                    self.lastBannerError = error.localizedDescription
-                    self.syncLiveActivity(failedDownloadName: ctx?.entry.name)
-                    SignaHaptics.downloadFailed()
-                }
-            }
+        manager.onFailure = { [weak self] context, error in
+            self?.failSourceDownload(context, error: error)
         }
-        manager.onFailure = { [weak self] key, error in
-            guard let self else { return }
-            let ctx = self.pendingDownloadContexts.removeValue(forKey: key)
-            self.activeDownloads.removeValue(forKey: key)
-            self.downloadErrors[key] = error.localizedDescription
-            self.lastBannerError = error.localizedDescription
-            self.syncLiveActivity(failedDownloadName: ctx?.entry.name)
-            SignaHaptics.downloadFailed()
+        manager.onFinishEvents = { [weak self] completion in
+            guard let store = self?.stateStore else { completion(); return }
+            store.flush(completion: completion)
         }
+    }
+
+    private func failSourceDownload(_ context: SourceDownloadContext?, error: Error) {
+        if let context { activeDownloads.removeValue(forKey: context.key) }
+        if (error as? URLError)?.code == .cancelled {
+            syncLiveActivity()
+            return
+        }
+        let message = error.localizedDescription
+        if let context { downloadErrors[context.key] = message }
+        lastBannerError = message
+        syncLiveActivity(failedDownloadName: context?.name)
+        SignaHaptics.downloadFailed()
     }
 
     private func syncLiveActivity(
@@ -822,47 +811,32 @@ public final class SignaAppViewModel {
     }
 
     public func downloadKey(for entry: SourceAppEntry, version: String? = nil) -> String {
-        "\(entry.sourceHostname)::\(entry.bundleIdentifier)::\(version ?? entry.version)"
+        SourceDownloadContext.key(for: entry, version: version ?? entry.version)
     }
 
     public func activeDownload(for entry: SourceAppEntry, version: String? = nil) -> SourceDownloadState? {
-        activeDownloads[downloadKey(for: entry, version: version)]
+        guard !activeDownloads.isEmpty else { return nil }
+        return activeDownloads[downloadKey(for: entry, version: version)]
     }
 
     public func startSourceDownload(entry: SourceAppEntry, version selectedVersion: SourceAppVersion? = nil) {
-        let ver = selectedVersion?.version ?? entry.version
-        let dlURL = selectedVersion?.downloadURL ?? entry.downloadURL
-        let key = downloadKey(for: entry, version: ver)
-        guard activeDownloads[key] == nil else { return }
-        downloadErrors.removeValue(forKey: key)
-        let state = SourceDownloadState(
-            key: key,
-            bundleIdentifier: entry.bundleIdentifier,
-            version: ver,
-            sourceHostname: entry.sourceHostname,
-            fractionCompleted: nil,
-            bytesWritten: 0,
-            totalBytesExpected: selectedVersion?.sizeBytes ?? entry.sizeBytes ?? -1
-        )
-        activeDownloads[key] = state
-        pendingDownloadContexts[key] = SourceDownloadContext(entry: entry, version: ver)
-        syncLiveActivity()
+        let context = SourceDownloadContext(entry: entry, version: selectedVersion?.version ?? entry.version)
+        let url = selectedVersion?.downloadURL ?? entry.downloadURL
         do {
-            try BackgroundIPADownloadManager.shared.startDownload(key: key, from: dlURL)
+            guard try BackgroundIPADownloadManager.shared.startDownload(context: context, from: url) else { return }
+            downloadErrors.removeValue(forKey: context.key)
+            var state = context.initialState
+            state.totalBytesExpected = selectedVersion?.sizeBytes ?? entry.sizeBytes ?? -1
+            activeDownloads[context.key] = state
+            syncLiveActivity()
             SignaHaptics.downloadStarted()
         } catch {
-            pendingDownloadContexts.removeValue(forKey: key)
-            activeDownloads.removeValue(forKey: key)
-            downloadErrors[key] = error.localizedDescription
-            lastBannerError = error.localizedDescription
-            syncLiveActivity(failedDownloadName: entry.name)
-            SignaHaptics.downloadFailed()
+            failSourceDownload(context, error: error)
         }
     }
 
     public func cancelSourceDownload(key: String) {
         BackgroundIPADownloadManager.shared.cancelDownload(key: key)
-        pendingDownloadContexts.removeValue(forKey: key)
         activeDownloads.removeValue(forKey: key)
         syncLiveActivity()
         SignaHaptics.downloadCancelled()
@@ -1812,9 +1786,8 @@ public final class SignaAppViewModel {
                 }
             }
         }
-        if activeDownloads.isEmpty, let dlDir = try? BackgroundIPADownloadManager.stagingDirectory() {
-            try? fm.removeItem(at: dlDir)
-            try? fm.createDirectory(at: dlDir, withIntermediateDirectories: true)
+        if activeDownloads.isEmpty {
+            BackgroundIPADownloadManager.shared.clearStagingIfIdle()
         }
         URLCache.shared.removeAllCachedResponses()
         #if canImport(UIKit)
