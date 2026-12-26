@@ -78,72 +78,36 @@ public enum AppexPreflightAdvice: Sendable, Equatable {
 
 public enum AppexInspector {
     public static func inspectAppBundle(at appBundleURL: URL) throws -> [AppExtensionInfo] {
-        let fm = FileManager.default
+        guard try BundleEntry.directoryIfPresent(appBundleURL) else { throw PreSignValidationIssue.invalidAppBundle }
         var extensions: [AppExtensionInfo] = []
-
-        for folderName in ["PlugIns", "Extensions"] {
-            let dirURL = appBundleURL.appendingPathComponent(folderName, isDirectory: true)
-            guard fm.fileExists(atPath: dirURL.path) else { continue }
-            let entries = try fm.contentsOfDirectory(
-                at: dirURL,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
+        for folder in ["PlugIns", "Extensions", "Watch"] {
+            let directory = appBundleURL.appendingPathComponent(folder, isDirectory: true)
+            guard try BundleEntry.directoryIfPresent(directory) else { continue }
+            let watch = folder == "Watch"
+            let entries = try FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
             )
-            for entry in entries where entry.pathExtension.lowercased() == "appex" {
-                let infoURL = entry.appendingPathComponent("Info.plist")
-                guard let data = try? Data(contentsOf: infoURL),
-                      let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
-                else {
-                    continue
+            for entry in entries where entry.pathExtension.lowercased() == (watch ? "app" : "appex") {
+                guard try BundleEntry.directoryIfPresent(entry),
+                      let plist = BundleEntry.info(in: entry),
+                      let bundleID = plist["CFBundleIdentifier"] as? String,
+                      !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw PreSignValidationIssue.invalidAppBundle
                 }
-                let fallback = entry.deletingPathExtension().lastPathComponent
-                let bundleID = (plist["CFBundleIdentifier"] as? String) ?? fallback
                 let name = (plist["CFBundleDisplayName"] as? String)
                     ?? (plist["CFBundleName"] as? String)
-                    ?? fallback
-                let nsExtension = plist["NSExtension"] as? [String: Any]
-                let pointID = nsExtension?["NSExtensionPointIdentifier"] as? String
-                let relPath = "\(folderName)/\(entry.lastPathComponent)"
-                extensions.append(
-                    AppExtensionInfo(
-                        relativePath: relPath,
-                        displayName: name,
-                        bundleIdentifier: bundleID,
-                        extensionPointIdentifier: pointID,
-                        kind: ExtensionKind.from(extensionPointIdentifier: pointID)
-                    )
-                )
+                    ?? entry.deletingPathExtension().lastPathComponent
+                let metadata = plist["NSExtension"] as? [String: Any]
+                let pointID = watch ? nil : metadata?["NSExtensionPointIdentifier"] as? String
+                extensions.append(AppExtensionInfo(
+                    relativePath: "\(folder)/\(entry.lastPathComponent)",
+                    displayName: name,
+                    bundleIdentifier: bundleID,
+                    extensionPointIdentifier: pointID,
+                    kind: watch ? .watchApp : ExtensionKind.from(extensionPointIdentifier: pointID)
+                ))
             }
         }
-
-        let watchDirURL = appBundleURL.appendingPathComponent("Watch", isDirectory: true)
-        if fm.fileExists(atPath: watchDirURL.path) {
-            let entries = try fm.contentsOfDirectory(
-                at: watchDirURL,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            )
-            for entry in entries where entry.pathExtension.lowercased() == "app" {
-                let infoURL = entry.appendingPathComponent("Info.plist")
-                let plist = (try? Data(contentsOf: infoURL))
-                    .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
-                let fallback = entry.deletingPathExtension().lastPathComponent
-                let bundleID = (plist?["CFBundleIdentifier"] as? String) ?? fallback
-                let name = (plist?["CFBundleDisplayName"] as? String)
-                    ?? (plist?["CFBundleName"] as? String)
-                    ?? fallback
-                extensions.append(
-                    AppExtensionInfo(
-                        relativePath: "Watch/\(entry.lastPathComponent)",
-                        displayName: name,
-                        bundleIdentifier: bundleID,
-                        extensionPointIdentifier: nil,
-                        kind: .watchApp
-                    )
-                )
-            }
-        }
-
         return extensions.sorted { $0.relativePath < $1.relativePath }
     }
 }

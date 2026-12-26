@@ -97,12 +97,11 @@ public enum PreSignIPAValidator {
 
     public static func validate(appBundleURL: URL, injectedDylibURLs: [URL] = []) throws {
         let fm = FileManager.default
-        let bundleRoot = appBundleURL.resolvingSymlinksInPath().standardizedFileURL
+        guard try BundleEntry.directoryIfPresent(appBundleURL) else { throw PreSignValidationIssue.invalidAppBundle }
+        let bundleRoot = appBundleURL
 
         // 1. Validate Info.plist
-        let infoPlistURL = bundleRoot.appendingPathComponent("Info.plist")
-        guard let plistData = try? Data(contentsOf: infoPlistURL),
-              let plist = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any],
+        guard let plist = BundleEntry.info(in: bundleRoot),
               let bundleID = (plist["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !bundleID.isEmpty,
               let executableName = (plist["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -112,7 +111,7 @@ public enum PreSignIPAValidator {
         }
 
         // 2. Validate main executable path & regular file existence
-        guard let mainExecURL = safeRegularFileURL(named: executableName, inside: bundleRoot) else {
+        guard let mainExecURL = BundleEntry.regularFile(named: executableName, inside: bundleRoot) else {
             throw PreSignValidationIssue.missingExecutable(expectedName: executableName)
         }
 
@@ -144,9 +143,9 @@ public enum PreSignIPAValidator {
         }
 
         // 4. Scan embedded Frameworks/ and retained PlugIns/ + Extensions/ for FairPlay encryption
-        scanEmbeddedFrameworks(in: bundleRoot, fm: fm, encryptedPaths: &encryptedPaths)
-        scanEmbeddedExtensions(in: bundleRoot, folderName: "PlugIns", fm: fm, encryptedPaths: &encryptedPaths)
-        scanEmbeddedExtensions(in: bundleRoot, folderName: "Extensions", fm: fm, encryptedPaths: &encryptedPaths)
+        try scanEmbeddedFrameworks(in: bundleRoot, fm: fm, encryptedPaths: &encryptedPaths)
+        try scanEmbeddedExtensions(in: bundleRoot, folderName: "PlugIns", fm: fm, encryptedPaths: &encryptedPaths)
+        try scanEmbeddedExtensions(in: bundleRoot, folderName: "Extensions", fm: fm, encryptedPaths: &encryptedPaths)
 
         if !encryptedPaths.isEmpty {
             throw PreSignValidationIssue.encryptedBinary(binaryPaths: encryptedPaths)
@@ -322,38 +321,33 @@ public enum PreSignIPAValidator {
         in bundleRoot: URL,
         fm: FileManager,
         encryptedPaths: inout [String]
-    ) {
+    ) throws {
         let frameworksDir = bundleRoot.appendingPathComponent("Frameworks", isDirectory: true)
-        guard let entries = try? fm.contentsOfDirectory(
+        guard try BundleEntry.directoryIfPresent(frameworksDir) else { return }
+        let entries = try fm.contentsOfDirectory(
             at: frameworksDir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
+        )
 
         let sortedEntries = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
         for entry in sortedEntries {
-            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-            if values?.isSymbolicLink == true { continue }
-
             let ext = entry.pathExtension.lowercased()
-            if ext == "framework", values?.isDirectory == true {
-                let infoURL = entry.appendingPathComponent("Info.plist")
-                let plist = (try? Data(contentsOf: infoURL))
-                    .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
+            if ext == "framework" {
+                guard try BundleEntry.directoryIfPresent(entry) else { throw PreSignValidationIssue.invalidAppBundle }
+                let plist = BundleEntry.info(in: entry)
                 let execName = (plist?["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedName = (execName?.isEmpty == false ? execName! : entry.deletingPathExtension().lastPathComponent)
-                guard let execURL = safeRegularFileURL(named: resolvedName, inside: entry),
-                      let slices = try? inspectMachOSlices(at: execURL)
-                else {
-                    continue
+                let resolvedName = execName.flatMap { $0.isEmpty ? nil : $0 } ?? entry.deletingPathExtension().lastPathComponent
+                guard let execURL = BundleEntry.regularFile(named: resolvedName, inside: entry),
+                      let slices = try? inspectMachOSlices(at: execURL) else {
+                    throw PreSignValidationIssue.invalidAppBundle
                 }
                 if slices.contains(where: { $0.isArm64 && $0.isEncrypted }) {
                     encryptedPaths.append("Frameworks/\(entry.lastPathComponent)/\(resolvedName)")
                 }
-            } else if ext == "dylib", values?.isRegularFile == true {
-                guard let slices = try? inspectMachOSlices(at: entry) else { continue }
+            } else if ext == "dylib" {
+                guard let file = BundleEntry.regularFile(named: entry.lastPathComponent, inside: frameworksDir),
+                      let slices = try? inspectMachOSlices(at: file) else { throw PreSignValidationIssue.invalidAppBundle }
                 if slices.contains(where: { $0.isArm64 && $0.isEncrypted }) {
                     encryptedPaths.append("Frameworks/\(entry.lastPathComponent)")
                 }
@@ -366,45 +360,30 @@ public enum PreSignIPAValidator {
         folderName: String,
         fm: FileManager,
         encryptedPaths: inout [String]
-    ) {
+    ) throws {
         let dir = bundleRoot.appendingPathComponent(folderName, isDirectory: true)
-        guard let entries = try? fm.contentsOfDirectory(
+        guard try BundleEntry.directoryIfPresent(dir) else { return }
+        let entries = try fm.contentsOfDirectory(
             at: dir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
+        )
 
         let sortedEntries = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
         for entry in sortedEntries where entry.pathExtension.lowercased() == "appex" {
-            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            if values?.isSymbolicLink == true || values?.isDirectory != true { continue }
-
-            let infoURL = entry.appendingPathComponent("Info.plist")
-            guard let data = try? Data(contentsOf: infoURL),
-                  let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+            guard try BundleEntry.directoryIfPresent(entry),
+                  let plist = BundleEntry.info(in: entry),
                   let execName = (plist["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !execName.isEmpty,
-                  let execURL = safeRegularFileURL(named: execName, inside: entry),
+                  let execURL = BundleEntry.regularFile(named: execName, inside: entry),
                   let slices = try? inspectMachOSlices(at: execURL)
             else {
-                continue
+                throw PreSignValidationIssue.invalidAppBundle
             }
             if slices.contains(where: { $0.isArm64 && $0.isEncrypted }) {
                 encryptedPaths.append("\(folderName)/\(entry.lastPathComponent)/\(execName)")
             }
         }
-    }
-
-    private static func safeRegularFileURL(named relativeName: String, inside rootURL: URL) -> URL? {
-        let normalizedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
-        let candidate = normalizedRoot.appendingPathComponent(relativeName).resolvingSymlinksInPath().standardizedFileURL
-        let rootPrefix = normalizedRoot.path.hasSuffix("/") ? normalizedRoot.path : normalizedRoot.path + "/"
-        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
-        let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey])
-        guard values?.isRegularFile == true else { return nil }
-        return candidate
     }
 
     private static func uniqueArchitectureNames(for slices: [MachOSliceSummary]) -> [String] {

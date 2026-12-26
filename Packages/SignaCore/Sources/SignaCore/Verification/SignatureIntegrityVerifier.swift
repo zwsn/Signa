@@ -473,8 +473,8 @@ public enum SignatureIntegrityVerifier {
 
         // 7. Remaining .appex extensions & Watch/*.app integrity
         let extensionsOutcome: VerificationCheckOutcome
-        if let profile = parsedProfile {
-            let remainingExtensions = (try? AppexInspector.inspectAppBundle(at: appBundleURL)) ?? []
+        if let profile = parsedProfile,
+           let remainingExtensions = try? AppexInspector.inspectAppBundle(at: appBundleURL) {
             if remainingExtensions.isEmpty {
                 extensionsOutcome = .passed(detail: "No embedded extensions")
             } else if let mainID = mainBundleID, !profile.isWildcard {
@@ -518,6 +518,11 @@ public enum SignatureIntegrityVerifier {
                     extensionsOutcome = .passed(detail: "\(remainingExtensions.count) extension(s) verified")
                 }
             }
+        } else if parsedProfile != nil {
+            extensionsOutcome = .failed(
+                reason: "Unable to inspect embedded extensions.",
+                repair: "Remove incompatible extensions or re-sign with a matching Wildcard profile."
+            )
         } else {
             extensionsOutcome = .notRun
         }
