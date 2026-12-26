@@ -179,7 +179,10 @@ int signa_fast_unzip(
 
     int rc = 0;
     uint64_t total = (uint64_t)gi.number_entry;
-    if (unzGoToFirstFile(uf) == UNZ_OK) {
+    if (total > 0 && unzGoToFirstFile(uf) != UNZ_OK) {
+        set_error(err_buf, err_buf_len, "Failed to read first ZIP entry");
+        rc = -1;
+    } else {
         for (uint64_t i = 0; i < total; i++) {
             unz_file_info64 fi;
             char entry_name[PATH_MAX];
@@ -230,8 +233,8 @@ int signa_fast_unzip(
                     }
                     char target[SIGNA_MAX_SYMLINK_LEN];
                     int bytes_read = unzReadCurrentFile(uf, target, sizeof(target) - 1);
-                    unzCloseCurrentFile(uf);
-                    if (bytes_read <= 0) {
+                    int close_rc = unzCloseCurrentFile(uf);
+                    if (bytes_read <= 0 || (uint64_t)bytes_read != fi.uncompressed_size || close_rc != UNZ_OK) {
                         set_error(err_buf, err_buf_len, "Failed to read symlink target for %s", entry_name);
                         rc = -1;
                         break;
@@ -274,7 +277,11 @@ int signa_fast_unzip(
                             break;
                         }
                     }
-                    fclose(fp);
+                    // Buffered writes may succeed even when the final flush runs out of space.
+                    if (fclose(fp) != 0 && rc == 0) {
+                        set_error(err_buf, err_buf_len, "Failed to flush extracted file %s: %s", entry_name, strerror(errno));
+                        rc = -1;
+                    }
                     int close_rc = unzCloseCurrentFile(uf);
                     if (rc != 0 || nread < 0 || close_rc != UNZ_OK) {
                         if (rc == 0) {
@@ -373,8 +380,13 @@ static int collect_entries(const char *root_dir, const char *rel_dir, PathList *
     }
 
     int rc = 0;
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL) {
+    for (;;) {
+        errno = 0;
+        struct dirent *ent = readdir(dir);
+        if (!ent) {
+            if (errno != 0) rc = -1;
+            break;
+        }
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
             continue;
         }
