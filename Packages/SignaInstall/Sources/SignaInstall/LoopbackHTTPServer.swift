@@ -121,6 +121,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private var lastProgressReportUptimeNanos: UInt64 = 0
 
     public var boundPort: UInt16? { onQueue { readyPort } }
+    var activeConnectionCount: Int { onQueue { activeConnections.count } }
 
     public init() {
         queue.setSpecific(key: queueKey, value: ())

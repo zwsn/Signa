@@ -187,6 +187,81 @@ final class LoopbackHTTPBoundaryTests: XCTestCase {
         }
     }
 
+    private func eventually(
+        _ message: String, line: UInt = #line, until condition: () throws -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while try !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail(message, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Count only descriptors for our fixture, not unrelated sockets/logs opened
+    /// by XCTest or Network.framework on other threads.
+    private func openIPAHandles() throws -> Int {
+        var expected = stat()
+        guard lstat(file.path, &expected) == 0 else { throw CocoaError(.fileReadUnknown) }
+        let descriptors = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd")
+        return descriptors.filter { name in
+            var actual = stat()
+            guard let fd = Int32(name), fstat(fd, &actual) == 0 else { return false }
+            return actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino
+        }.count
+    }
+
+    func testDisconnectDuringHeadersAndBodyReleasesConnectionsAndIPAHandlesWithoutStopping() async throws {
+        // A sparse file exceeds socket buffers without writing a large fixture.
+        try sample.write(to: file)
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.truncate(atOffset: 32 * 1024 * 1024)
+        try writer.close()
+        let port = try await server.start(servingFileAt: file)
+        let start = "GET /app.ipa HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n"
+        XCTAssertEqual(try openIPAHandles(), 0)
+        for _ in 0..<4 {
+            let partial = try LoopbackPeer(port: port)
+            try partial.send(start)
+            try await eventually("Incomplete request was not accepted") { server.activeConnectionCount == 1 }
+            XCTAssertEqual(try openIPAHandles(), 0)
+            try partial.stream.close()
+            try await eventually("Incomplete request was retained") { server.activeConnectionCount == 0 }
+
+            let peer = try LoopbackPeer(port: port)
+            try peer.send(start + "\r\n")
+            var received = Data()
+            while received.count < 1024 {
+                let chunk = try XCTUnwrap(peer.stream.read(upToCount: 1024 - received.count))
+                guard !chunk.isEmpty else { return XCTFail("Unexpected EOF during transfer") }
+                received.append(chunk)
+            }
+            XCTAssertTrue(received.starts(with: "HTTP/1.1 200 ".utf8))
+            XCTAssertNotNil(received.range(of: sample))
+            XCTAssertEqual(server.activeConnectionCount, 1)
+            XCTAssertEqual(try openIPAHandles(), 1)
+
+            // Abort with unread body data. Cleanup must occur before stop() or restart.
+            var reset = linger(l_onoff: 1, l_linger: 0)
+            XCTAssertEqual(setsockopt(peer.stream.fileDescriptor, SOL_SOCKET, SO_LINGER, &reset,
+                                      socklen_t(MemoryLayout<linger>.size)), 0)
+            try peer.stream.close()
+            try await eventually("Disconnected reader retained its connection or IPA descriptor") {
+                try server.activeConnectionCount == 0 && openIPAHandles() == 0
+            }
+        }
+
+        let retry = try request(port, range: "bytes=0-63")
+        XCTAssertEqual(retry.status, 206)
+        XCTAssertEqual(retry.body, sample)
+        XCTAssertEqual(server.boundPort, port)
+        try await eventually("Retry resources not released") {
+            try server.activeConnectionCount == 0 && openIPAHandles() == 0
+        }
+    }
+
     func testEmptyFileHasConsistentZeroLengthAndNoSatisfiableStartOffset() async throws {
         try Data().write(to: file)
         let port = try await server.start(servingFileAt: file)
