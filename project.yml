@@ -148,6 +148,9 @@ targets:
       - path: SignaApp/App/SignaAppViewModel+Preview.swift
       - path: SignaApp/App/SignaAppViewModel+Signing.swift
       - path: SignaApp/App/SignaStateStore.swift
+      - path: SignaApp/App/SignaStateStore+AppRecords.swift
+      - path: SignaApp/App/SignaStateStore+Snapshot.swift
+      - path: SignaApp/App/SignaStateStore+SourceRecords.swift
       - path: SignaApp/App/ManagedIPAStorage.swift
       - path: SignaApp/App/IPATransfer.swift
       - path: SignaApp/App/IPADownloadJournal.swift
