@@ -5,7 +5,7 @@ import XCTest
 @testable import SignaEngine
 
 final class SignaEngineTests: XCTestCase {
-    private func runTool(_ path: String, args: [String], cwd: URL? = nil) throws {
+    func runTool(_ path: String, args: [String], cwd: URL? = nil) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = args
@@ -174,17 +174,7 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertNil(ZSignBridge.appleWWDRIntermediatePEM(generation: 99))
     }
 
-    func testEndToEndRealZSignPipelineAndIntegrityVerification() async throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("SignaE2E-\(UUID().uuidString)")
-        let appStage = root.appendingPathComponent("unsigned", isDirectory: true)
-        let appDir = appStage.appendingPathComponent("Payload/Demo.app", isDirectory: true)
-        let extDir = appDir.appendingPathComponent("PlugIns/DemoWidget.appex", isDirectory: true)
-        let signedDir = root.appendingPathComponent("signed", isDirectory: true)
-        try fm.createDirectory(at: extDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: signedDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: root) }
-
+    func makeSigningFixture(in root: URL) throws -> (p12URL: URL, certificate: Data, provision: Data) {
         // 1. Generate real 2-tier Test CA -> RSA-2048 leaf cert + PKCS#12 with CA chain via openssl
         let caConfigURL = root.appendingPathComponent("ca.cnf")
         let caConfig = """
@@ -242,17 +232,7 @@ final class SignaEngineTests: XCTestCase {
             "-passout", "pass:testpass",
         ])
 
-        let p12Data = try Data(contentsOf: p12URL)
         let certDERData = try Data(contentsOf: certDER)
-        let certInfo = try X509CertificateParser.parse(der: certDERData)
-        #if os(macOS) && compiler(>=6.0)
-        if #available(macOS 15, *) {
-            let inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: "testpass")
-            XCTAssertEqual(inspected.leaf.sha256Fingerprint, certInfo.sha256Fingerprint)
-            XCTAssertFalse(inspected.chain.contains { $0.sha256Fingerprint == inspected.leaf.sha256Fingerprint })
-            XCTAssertNotNil(OCSPClient.findIssuer(for: inspected.leaf, in: inspected.chain))
-        }
-        #endif
 
         // 2. Build real CMS .mobileprovision embedding that certificate
         let profPlist: [String: Any] = [
@@ -269,7 +249,32 @@ final class SignaEngineTests: XCTestCase {
                 "com.apple.security.application-groups": ["group.org.signa.signeddemo"],
             ],
         ]
-        let provData = try wrapCMS(plist: profPlist)
+        return (p12URL, certDERData, try wrapCMS(plist: profPlist))
+    }
+
+    func testEndToEndRealZSignPipelineAndIntegrityVerification() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("SignaE2E-\(UUID().uuidString)")
+        let appStage = root.appendingPathComponent("unsigned", isDirectory: true)
+        let appDir = appStage.appendingPathComponent("Payload/Demo.app", isDirectory: true)
+        let extDir = appDir.appendingPathComponent("PlugIns/DemoWidget.appex", isDirectory: true)
+        let signedDir = root.appendingPathComponent("signed", isDirectory: true)
+        try fm.createDirectory(at: extDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: signedDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let (p12URL, certDERData, provData) = try makeSigningFixture(in: root)
+        let p12Data = try Data(contentsOf: p12URL)
+        let certInfo = try X509CertificateParser.parse(der: certDERData)
+        #if os(macOS) && compiler(>=6.0)
+        if #available(macOS 15, *) {
+            let inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: "testpass")
+            XCTAssertEqual(inspected.leaf.sha256Fingerprint, certInfo.sha256Fingerprint)
+            XCTAssertFalse(inspected.chain.contains { $0.sha256Fingerprint == inspected.leaf.sha256Fingerprint })
+            XCTAssertNotNil(OCSPClient.findIssuer(for: inspected.leaf, in: inspected.chain))
+        }
+        #endif
+
         let profile = try MobileProvisionParser.parse(data: provData)
 
         // 3. Compile tiny real Mach-O executable via clang inside unsigned Demo.app
