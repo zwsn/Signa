@@ -25,8 +25,8 @@ final class IPAInspectorTests: XCTestCase {
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: appDir.appendingPathComponent("Info.plist"))
 
-        // Synthetic PNG magic bytes
-        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(repeating: 0x42, count: 128)
+        // A complete one-pixel PNG, not just a magic prefix.
+        let pngBytes = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
         try pngBytes.write(to: appDir.appendingPathComponent("AppIcon60x60@2x.PnG"))
         // Larger images must not displace the declared, top-level primary icon.
         let larger = pngBytes + Data(repeating: 0x99, count: 1024)
@@ -73,7 +73,7 @@ final class IPAInspectorTests: XCTestCase {
             XCTAssertEqual(meta.appBundleFolderName, "Ridge.app")
             XCTAssertGreaterThan(meta.fileSizeBytes, 0)
             XCTAssertNotNil(meta.iconPNGData)
-            XCTAssertEqual(meta.iconPNGData?.count, 136)
+            XCTAssertEqual(meta.iconPNGData?.count, 68)
             XCTAssertTrue(meta.iconPNGData?.starts(with: [0x89, 0x50, 0x4E, 0x47]) == true)
             XCTAssertEqual(meta.extensions.count, 2)
             XCTAssertEqual(meta.extensions.map(\.kind), [.share, .widget])
