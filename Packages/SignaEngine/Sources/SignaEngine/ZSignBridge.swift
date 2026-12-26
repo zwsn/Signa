@@ -72,9 +72,27 @@ public enum ZSignBridgeError: LocalizedError, Equatable {
 
 public enum ZSignBridge {
     public static func signFolder(_ invocation: ZSignInvocation) throws {
-        var errBuf = [CChar](repeating: 0, count: 1024)
+        try signFolder(invocation, checkCancellation: nil)
+    }
 
-        let rc: Int32 = withOptionalCString(invocation.bundleID) { bundleIdPtr in
+    static func signFolder(_ invocation: ZSignInvocation, checkCancellation: (() throws -> Void)?) throws {
+        var errBuf = [CChar](repeating: 0, count: 1024)
+        let rc = try NativeCancellation.run(checkCancellation) { poll, context in
+            invoke(invocation, poll: poll, context: context, errBuf: &errBuf)
+        }
+        if rc != 0 {
+            let msg = String(cString: errBuf)
+            throw ZSignBridgeError.failed(msg.isEmpty ? "zsign failed with code \(rc)." : msg)
+        }
+    }
+
+    private static func invoke(
+        _ invocation: ZSignInvocation,
+        poll: NativeCancellation.Callback?,
+        context: UnsafeMutableRawPointer?,
+        errBuf: inout [CChar]
+    ) -> Int32 {
+        withOptionalCString(invocation.bundleID) { bundleIdPtr in
             withOptionalCString(invocation.displayName) { displayNamePtr in
                 withOptionalCString(invocation.bundleVersion) { versionPtr in
                     withOptionalCString(invocation.iconURL?.path) { iconPtr in
@@ -114,7 +132,9 @@ public enum ZSignBridge {
                                                         force_sign: invocation.forceSign,
                                                         min_os_version: minOSPtr
                                                     )
-                                                    return signa_zsign_sign_folder(&opts, &errBuf, errBuf.count)
+                                                    return signa_zsign_sign_folder_cancellable(
+                                                        &opts, poll, context, &errBuf, errBuf.count
+                                                    )
                                                 }
                                             }
                                         }
@@ -125,11 +145,6 @@ public enum ZSignBridge {
                     }
                 }
             }
-        }
-
-        if rc != 0 {
-            let msg = String(cString: errBuf)
-            throw ZSignBridgeError.failed(msg.isEmpty ? "zsign failed with code \(rc)." : msg)
         }
     }
 

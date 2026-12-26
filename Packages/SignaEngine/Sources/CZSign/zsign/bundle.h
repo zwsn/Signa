@@ -9,7 +9,9 @@
 class ZBundle
 {
 public:
-	ZBundle();
+	using CancelCallback = int (*)(void*);
+	explicit ZBundle(CancelCallback cancel = nullptr, void* context = nullptr);
+	bool CheckCancelled();
 
 public:
 	bool SignFolder(ZSignAsset* pSignAsset,
@@ -37,6 +39,13 @@ public:
 					bool bRemoveProvision = false);
 
 private:
+	// Per invocation, never shared across simultaneous or successive jobs.
+	bool StopWalking();
+	CancelCallback m_cancel;
+	void* m_cancelContext;
+	bool m_cancelled = false;
+	size_t m_walkEntries = 0;
+
 	bool SignNode(jvalue& jvNode);
 	void GetNodeChangedFiles(jvalue& jvNode);
 	void GetChangedFiles(jvalue& jvNode, vector<string>& arrChangedFiles);

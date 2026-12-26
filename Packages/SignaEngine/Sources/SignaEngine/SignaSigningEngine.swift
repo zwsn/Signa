@@ -152,6 +152,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         let passwordData = try keychainStore.loadSecret(account: "\(materialKey).password")
         let password = passwordData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let profileData = try profileDataLoader(request.identity, request.profile)
+        try ensureNotCancelled()
 
         let p12URL = secretsDir.appendingPathComponent("cert.p12")
         let provURL = secretsDir.appendingPathComponent("embedded.mobileprovision")
@@ -168,6 +169,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         // Ensure extension & Watch app handling is deterministic before zsign runs.
         if request.extensionPolicy == .removeAll {
             for folderName in ["PlugIns", "Extensions", "Watch"] {
+                try ensureNotCancelled()
                 let extDir = appBundleURL.appendingPathComponent(folderName, isDirectory: true)
                 if fm.fileExists(atPath: extDir.path) {
                     try fm.removeItem(at: extDir)
@@ -182,6 +184,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             // The inspector already covers PlugIns, Extensions and Watch. A second
             // Extensions scan would replace the same profile and its directory entry twice.
             for ext in try AppexInspector.inspectAppBundle(at: appBundleURL) {
+                try ensureNotCancelled()
                 let extURL = appBundleURL.appendingPathComponent(ext.relativePath, isDirectory: true)
                 try profileData.write(to: extURL.appendingPathComponent("embedded.mobileprovision"), options: .atomic)
             }
@@ -189,6 +192,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
 
         // Pre-sign IPA validation (FairPlay encryption, arm64, Simulator, bundle integrity, injected dylibs)
         // Runs after extension removal so stripped encrypted .appex bundles do not false-positive.
+        try ensureNotCancelled()
         do {
             try PreSignIPAValidator.validate(
                 appBundleURL: appBundleURL,
@@ -199,6 +203,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         }
 
         // Apply per-signing / default plist & Mach-O options before zsign computes CodeResources.
+        try ensureNotCancelled()
         try SigningOptionsPatcher.apply(request.signingOptions, toAppBundleAt: appBundleURL)
 
         // Phase 3: Sign via MIT zsign + OpenSSL 3.6
@@ -221,9 +226,10 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             removeWatchApp: request.extensionPolicy == .removeAll,
             forceSign: true
         )
-        try ensureNotCancelled()
         do {
-            try ZSignBridge.signFolder(invocation)
+            try ZSignBridge.signFolder(invocation, checkCancellation: ensureNotCancelled)
+        } catch SigningEngineError.cancelled {
+            throw SigningEngineError.cancelled
         } catch {
             throw SigningEngineError.failed(error.localizedDescription)
         }

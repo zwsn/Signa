@@ -34,6 +34,15 @@ typedef struct {
 /// Returns 0 on success, non-zero on failure (diagnostic copied into err_buf).
 int signa_zsign_sign_folder(const SignaZSignOptions *options, char *err_buf, size_t err_buf_len);
 
+/// Only use on disposable workspaces. The callback is polled synchronously at
+/// safe boundaries; a nonzero return stops the operation, not a running primitive.
+typedef int (*SignaZSignCancelCallback)(void *context);
+enum { SIGNA_ZSIGN_CANCELLED = -6 };
+int signa_zsign_sign_folder_cancellable(
+    const SignaZSignOptions *options, SignaZSignCancelCallback cancel, void *context,
+    char *err_buf, size_t err_buf_len
+);
+
 /// Returns embedded Apple WWDR intermediate PEM string for generation 1..8, or NULL.
 const char *signa_zsign_wwdr_pem_for_generation(int generation);
 

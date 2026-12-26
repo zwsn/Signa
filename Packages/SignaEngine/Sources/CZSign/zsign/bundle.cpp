@@ -4,7 +4,8 @@
 #include "sys/stat.h"
 #include "sys/types.h"
 
-ZBundle::ZBundle()
+ZBundle::ZBundle(CancelCallback cancel, void* context)
+	: m_cancel(cancel), m_cancelContext(context)
 {
 	m_pSignAssets = NULL;
 	m_pSignAsset = NULL;
@@ -16,6 +17,21 @@ ZBundle::ZBundle()
 	m_bRemoveWatchApp = false;
 	m_bRemoveUISupportedDevices = false;
 	m_bInjectExtensions = false;
+}
+
+bool ZBundle::CheckCancelled()
+{
+	if (!m_cancelled && m_cancel && m_cancel(m_cancelContext)) {
+		m_cancelled = true;
+	}
+	return m_cancelled;
+}
+
+bool ZBundle::StopWalking()
+{
+	// EnumFolder breaks only the current directory. Latch cancellation so
+	// every parent also stops on its next entry and closes its own handle.
+	return m_cancelled || (m_cancel && ++m_walkEntries % 64 == 0 && CheckCancelled());
 }
 
 bool ZBundle::FindAppFolder(const string& strFolder, string& strAppFolder)
@@ -32,6 +48,7 @@ bool ZBundle::FindAppFolder(const string& strFolder, string& strAppFolder)
 		}
 		return false;
 	}, [&](bool bFolder, const string& strPath) {
+		if (StopWalking()) return true;
 		if (bFolder) {
 			if (ZFile::IsPathSuffix(strPath, ".app") || ZFile::IsPathSuffix(strPath, ".appex")) {
 				strAppFolder = strPath;
@@ -41,7 +58,7 @@ bool ZBundle::FindAppFolder(const string& strFolder, string& strAppFolder)
 		return false;
 	});
 
-	return (!strAppFolder.empty());
+	return !m_cancelled && !strAppFolder.empty();
 }
 
 bool ZBundle::GetSignFolderInfo(const string& strFolder, jvalue& jvNode, bool bGetName)
@@ -89,6 +106,7 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 	
 	std::function<void(const string&)> findAllBundles = [&](const string& currentPath) {
 		ZFile::EnumFolder(currentPath.c_str(), false, NULL, [&](bool bFolder, const string& strPath) {
+			if (StopWalking()) return true;
 			if (bFolder) {
 				if (ZFile::IsPathSuffix(strPath, ".app") ||
 					ZFile::IsPathSuffix(strPath, ".appex") ||
@@ -100,11 +118,12 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 					findAllBundles(strPath);
 				}
 			}
-			return false;
+			return m_cancelled;
 		});
 	};
 	
 	findAllBundles(strFolder);
+	if (CheckCancelled()) return false;
 	
 	sort(allBundles.begin(), allBundles.end(), [](const string& a, const string& b) {
 		size_t depthA = count(a.begin(), a.end(), '/');
@@ -114,6 +133,7 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 	});
 	
 	for (const string& bundlePath : allBundles) {
+		if (CheckCancelled()) return false;
 		jvalue jvNode;
 		if (GetSignFolderInfo(bundlePath, jvNode)) {
 			jvInfo["folders"].push_back(jvNode);
@@ -121,6 +141,7 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 	}
 	
 	ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
+		if (StopWalking()) return true;
 		if (bFolder || string::npos != strPath.find(".dSYM") ||
 			string::npos != strPath.find("_WatchKitStub")) {
 			return false;
@@ -149,13 +170,14 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
 		return false;
 	});
 
-	return true;
+	return !m_cancelled;
 }
 
 bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 {
 	set<string> setFiles;
 	ZFile::EnumFolder(strFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
+		if (StopWalking()) return true;
 		if (!bFolder) {
 			string strNode = strPath.substr(strFolder.size() + 1);
 			ZUtil::StringReplace(strNode, "\\", "/");
@@ -163,6 +185,7 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 		}
 		return false;
 	});
+	if (CheckCancelled()) return false;
 
 	jvalue jvInfo;
 	jvInfo.read_plist_from_file("%s/Info.plist", strFolder.c_str());
@@ -181,6 +204,7 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 	jvCodeRes["files2"] = jvalue(jvalue::E_OBJECT);
 
 	for (string strKey : setFiles) {
+		if (CheckCancelled()) return false;
 		if (m_bRemoveProvision && strKey == "embedded.mobileprovision") {
 			string strProvFile = strFolder + "/embedded.mobileprovision";
 			remove(strProvFile.c_str());
@@ -311,8 +335,10 @@ static bool IsAppExtensionPath(const string& strPath)
 
 bool ZBundle::SignNode(jvalue& jvNode)
 {
+	if (CheckCancelled()) return false;
 	if (jvNode.has("files")) {
 		for (size_t i = 0; i < jvNode["files"].size(); i++) {
+			if (CheckCancelled()) return false;
 			string strFile = jvNode["files"][i];
 			ZLog::PrintV(">>> SignFile: \t%s\n", strFile.c_str());
 			ZMachO macho;
@@ -334,6 +360,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 		}
 	}
 
+	if (CheckCancelled()) return false;
 	jbase64 b64;
 	string strInfoSHA1;
 	string strInfoSHA256;
@@ -436,6 +463,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 		}
 	}
 
+	if (CheckCancelled()) return false;
 	ZFile::CreateFolderV("%s/_CodeSignature", strBaseFolder.c_str());
 	string strCodeResFile = strBaseFolder + "/_CodeSignature/CodeResources";
 
@@ -446,11 +474,13 @@ bool ZBundle::SignNode(jvalue& jvNode)
 
 	if (bForceSign || jvCodeRes.is_null()) { // create
 		if (!GenerateCodeResources(strBaseFolder, jvCodeRes)) {
+			if (m_cancelled) return false;
 			ZLog::ErrorV(">>> Create CodeResources failed! %s\n", strBaseFolder.c_str());
 			return false;
 		}
 	} else if (jvNode.has("changed")) { // use existsed
 		for (size_t i = 0; i < jvNode["changed"].size(); i++) {
+			if (CheckCancelled()) return false;
 			string strFile = jvNode["changed"][i].as_cstr();
 			string strRealFile = m_strAppFolder + "/" + strFile;
 
@@ -474,13 +504,16 @@ bool ZBundle::SignNode(jvalue& jvNode)
 		}
 	}
 
+	if (CheckCancelled()) return false;
 	string strCodeResData;
 	jvCodeRes.style_write_plist(strCodeResData);
+	if (CheckCancelled()) return false;
 	if (!ZFile::WriteFile(strCodeResFile.c_str(), strCodeResData)) {
 		ZLog::ErrorV("\tWriting CodeResources failed! %s\n", strCodeResFile.c_str());
 		return false;
 	}
 
+	if (CheckCancelled()) return false;
 	if (!macho.Sign(m_pSignAsset, bForceSign, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResData)) {
 		return false;
 	}
@@ -492,6 +525,7 @@ bool ZBundle::ModifyPluginsBundleId(const string& strOldBundleId, const string& 
 {
 	vector<string> arrFolders;
 	ZFile::EnumFolder(m_strAppFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
+		if (StopWalking()) return true;
 		if (bFolder) {
 			if (ZFile::IsPathSuffix(strPath, ".app") || ZFile::IsPathSuffix(strPath, ".appex")) {
 				arrFolders.push_back(strPath);
@@ -501,6 +535,7 @@ bool ZBundle::ModifyPluginsBundleId(const string& strOldBundleId, const string& 
 	});
 
 	for (const string& strFolder: arrFolders) {
+		if (CheckCancelled()) return false;
 		jvalue jvInfo;
 		if (!jvInfo.read_plist_from_file("%s/Info.plist", strFolder.c_str())) {
 			ZLog::WarnV(">>> Can't find Plugin's Info.plist! %s\n", strFolder.c_str());
@@ -536,7 +571,7 @@ bool ZBundle::ModifyPluginsBundleId(const string& strOldBundleId, const string& 
 		jvInfo.style_write_plist_to_file("%s/Info.plist", strFolder.c_str());
 	}
 
-	return true;
+	return !m_cancelled;
 }
 
 static bool GetPngSize(const string& strData, uint32_t& uWidth, uint32_t& uHeight)
@@ -626,6 +661,7 @@ bool ZBundle::ChangeAppIcon()
 	// overwrite every bundle-root png matching a declared icon name prefix
 	vector<string> arrIconFiles;
 	ZFile::EnumFolder(m_strAppFolder.c_str(), false, NULL, [&](bool bFolder, const string& strPath) {
+		if (StopWalking()) return true;
 		if (!bFolder && ZFile::IsPathSuffix(strPath, ".png")) {
 			string strBaseName = ZUtil::GetBaseName(strPath.c_str());
 			for (const string& strName : arrIconNames) {
@@ -644,6 +680,7 @@ bool ZBundle::ChangeAppIcon()
 
 	int nReplaced = 0;
 	for (const string& strPath : arrIconFiles) {
+		if (CheckCancelled()) return false;
 		if (ZFile::WriteFile(strPath.c_str(), strIconData)) {
 			nReplaced++;
 			ZLog::DebugV("\t\tIcon: %s\n", strPath.substr(m_strAppFolder.size() + 1).c_str());
@@ -677,7 +714,7 @@ bool ZBundle::ModifyBundleInfo(const string& strBundleId, const string& strBundl
 		string strOldBundleId = jvInfo["CFBundleIdentifier"];
 		jvInfo["CFBundleIdentifier"] = strBundleId;
 		ZLog::PrintV(">>> BundleId: \t%s -> %s\n", strOldBundleId.c_str(), strBundleId.c_str());
-		ModifyPluginsBundleId(strOldBundleId, strBundleId);
+		if (!ModifyPluginsBundleId(strOldBundleId, strBundleId)) return false;
 	}
 
 	if (!strDisplayName.empty()) {
@@ -817,12 +854,15 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 		return false;
 	}
 
+	if (CheckCancelled()) return false;
 	if (!FindAppFolder(strFolder, m_strAppFolder)) {
+		if (m_cancelled) return false;
 		ZLog::ErrorV(">>> Can't find app folder! %s\n", strFolder.c_str());
 		return false;
 	}
 
 	ApplyAppModifications();
+	if (CheckCancelled()) return false;
 
 	if (!m_strIconFile.empty()) {
 		m_bForceSign = true;
@@ -838,6 +878,7 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 		}
 	}
 
+	if (CheckCancelled()) return false;
 	ZFile::RemoveFileV("%s/embedded.mobileprovision", m_strAppFolder.c_str());
 	if (!pSignAsset->m_strProvData.empty()) {
 		if (!ZFile::WriteFileV(pSignAsset->m_strProvData, "%s/embedded.mobileprovision", m_strAppFolder.c_str())) { // embedded.mobileprovision
@@ -849,6 +890,7 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 	if (!arrInjectDylibs.empty()) {
 		m_bForceSign = true;
 		for (const string& strDylibFile : arrInjectDylibs) {
+			if (CheckCancelled()) return false;
 			string strFileName = ZUtil::GetBaseName(strDylibFile.c_str());
 			if (ZFile::CopyFileV(strDylibFile.c_str(), "%s/%s", m_strAppFolder.c_str(), strFileName.c_str())) {
 				m_arrInjectDylibs.push_back("@executable_path/" + strFileName);

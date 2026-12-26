@@ -326,6 +326,7 @@ final class SignaEngineTests: XCTestCase {
         ]
         let wildProvData = try wrapCMS(plist: wildPlist)
         let wildProfile = try MobileProvisionParser.parse(data: wildProvData)
+        try assertCanInterruptNativeSigning(app: appDir, p12: p12URL, profile: wildProvData)
 
         // 4. Sign end-to-end with real SignaSigningEngine (MIT zsign + OpenSSL 3.6 + SignaFastZip + IntegrityVerifier)
         let keychain = InMemoryKeychainStore()
@@ -415,6 +416,7 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertTrue(collector.phases.contains(.sign))
         XCTAssertTrue(collector.phases.contains(.verify))
         XCTAssertTrue(collector.phases.contains(.package))
+        try await assertCancellationLeavesNoWorkOrNewOutput(engine: engine, request: req, signed: signedDir)
 
         // 5. Re-inspect final signed IPA via SignaCore.IPAInspector
         let inspected = try IPAInspector.inspect(ipaURL: signedIPAURL)

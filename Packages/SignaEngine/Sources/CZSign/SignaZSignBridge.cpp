@@ -17,12 +17,21 @@ static void write_err(char *buf, size_t len, const char *msg) {
 }
 
 int signa_zsign_sign_folder(const SignaZSignOptions *options, char *err_buf, size_t err_buf_len) {
+    return signa_zsign_sign_folder_cancellable(options, nullptr, nullptr, err_buf, err_buf_len);
+}
+
+int signa_zsign_sign_folder_cancellable(
+    const SignaZSignOptions *options, SignaZSignCancelCallback cancel, void *context,
+    char *err_buf, size_t err_buf_len
+) {
     if (!options || !options->app_folder_path || !options->p12_path || !options->mobileprovision_path) {
         write_err(err_buf, err_buf_len, "Missing required signing paths.");
         return -1;
     }
 
     try {
+        ZBundle bundle(cancel, context);
+        if (bundle.CheckCancelled()) return SIGNA_ZSIGN_CANCELLED;
         ZLog::SetLogLever(ZLog::E_ERROR);
 
         std::string p12Path(options->p12_path);
@@ -45,7 +54,6 @@ int signa_zsign_sign_folder(const SignaZSignOptions *options, char *err_buf, siz
             return -2;
         }
 
-        ZBundle bundle;
         bundle.m_bEnableDocuments = options->enable_documents;
         bundle.m_bRemoveExtensions = options->remove_extensions;
         bundle.m_bRemoveWatchApp = options->remove_watch_app;
@@ -93,6 +101,7 @@ int signa_zsign_sign_folder(const SignaZSignOptions *options, char *err_buf, siz
             false, // bEnableCache
             false  // bRemoveProvision (NEVER strip embedded.mobileprovision!)
         );
+        if (bundle.CheckCancelled()) return SIGNA_ZSIGN_CANCELLED;
         if (!ok) {
             write_err(err_buf, err_buf_len, "zsign failed while signing the app bundle.");
             return -3;
