@@ -895,11 +895,10 @@ public enum IPAInspector {
                 let strStart = cursor + nameOffset
                 if nameOffset >= 24, strStart < cursor + cmdsize {
                     let slice = headerData[strStart..<(cursor + cmdsize)]
-                    let endIdx = slice.firstIndex(of: 0) ?? slice.endIndex
-                    if let loadPath = String(data: slice[..<endIdx], encoding: .utf8),
-                       Self.isUserRemovableDylib(loadPath),
+                    if let endIdx = slice.firstIndex(of: 0),
+                       let loadPath = String(data: slice[..<endIdx], encoding: .utf8),
+                       let fileName = removableDylibName(loadPath),
                        seen.insert(loadPath).inserted {
-                        let fileName = (loadPath as NSString).lastPathComponent
                         results.append(EmbeddedDylibInfo(
                             loadPath: loadPath,
                             fileName: fileName,
@@ -914,14 +913,17 @@ public enum IPAInspector {
         return results.sorted { $0.fileName.localizedCaseInsensitiveCompare($1.fileName) == .orderedAscending }
     }
 
-    private static func isUserRemovableDylib(_ loadPath: String) -> Bool {
-        let lower = loadPath.lowercased()
-        let allowedPrefix = lower.hasPrefix("@executable_path/")
-            || lower.hasPrefix("@rpath/")
-            || lower.hasPrefix("@loader_path/")
-        guard allowedPrefix, lower.hasSuffix(".dylib") else { return false }
-        let fileName = (loadPath as NSString).lastPathComponent.lowercased()
-        return !fileName.isEmpty && !fileName.hasPrefix("libswift")
+    private static func removableDylibName(_ loadPath: String) -> String? {
+        // Only surface paths that the native bundle remover understands. Its prefix
+        // matching is case-sensitive and it rejects parent references.
+        guard loadPath.hasPrefix("@executable_path/") || loadPath.hasPrefix("@rpath/")
+                || loadPath.hasPrefix("@loader_path/"),
+              !loadPath.contains(".."), !loadPath.contains("/./"), !loadPath.contains("//"),
+              !loadPath.contains("\\"), let slash = loadPath.lastIndex(of: "/") else { return nil }
+        let name = loadPath[loadPath.index(after: slash)...]
+        let lower = name.lowercased()
+        guard lower.hasSuffix(".dylib"), lower != ".dylib", !lower.hasPrefix("libswift") else { return nil }
+        return String(name)
     }
 
     fileprivate static func extractMatchingEntries(
