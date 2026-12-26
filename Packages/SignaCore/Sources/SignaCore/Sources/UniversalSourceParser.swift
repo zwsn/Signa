@@ -27,8 +27,9 @@ public enum UniversalSourceParser {
         let featuredAppIDs: [String] = (root["featuredApps"] as? [String] ?? [])
             .compactMap(sanitizePlainText(_:))
 
-        let parsedNews: [SourceNewsItem] = (root["news"] as? [[String: Any]] ?? []).enumerated().compactMap { idx, newsDict in
-            guard let title = sanitizePlainText(newsDict["title"] as? String) else { return nil }
+        let parsedNews: [SourceNewsItem] = (root["news"] as? [Any] ?? []).enumerated().compactMap { idx, raw in
+            guard let newsDict = raw as? [String: Any],
+                  let title = sanitizePlainText(newsDict["title"] as? String) else { return nil }
             let identifier = sanitizePlainText(newsDict["identifier"] as? String) ?? "\(hostname)-news-\(idx)"
             let caption = sanitizePlainText(newsDict["caption"] as? String)
             let date = sanitizePlainText(newsDict["date"] as? String)
@@ -50,21 +51,22 @@ public enum UniversalSourceParser {
             )
         }
 
-        let rawApps = root["apps"] as? [[String: Any]]
-        let rawTweaks = (root["tweaks"] as? [[String: Any]]) ?? (root["dylibs"] as? [[String: Any]]) ?? []
-        let rawNewsOnly = rawApps == nil && rawTweaks.isEmpty && parsedNews.isEmpty
-        if rawNewsOnly {
+        let rawApps = root["apps"] as? [Any]
+        let rawTweaks = (root["tweaks"] as? [Any]) ?? (root["dylibs"] as? [Any]) ?? []
+        guard rawApps != nil || !rawTweaks.isEmpty || !parsedNews.isEmpty else {
             throw SourceParserError.unsupportedFeedStructure
         }
 
-        let hasAltStoreV2Versions = (rawApps ?? []).contains { ($0["versions"] as? [[String: Any]]) != nil }
-        let detectedFormat: SourceFeedFormat = hasAltStoreV2Versions ? .altStoreV2 : .communityCompat
-
+        var detectedFormat: SourceFeedFormat = .communityCompat
         var parsedApps: [SourceAppEntry] = []
         var parsedDylibs: [SourceDylibEntry] = []
         var skippedReasons: [String] = []
 
-        for item in rawApps ?? [] {
+        for raw in rawApps ?? [] {
+            guard let item = raw as? [String: Any] else {
+                skippedReasons.append("Invalid app entry")
+                continue
+            }
             let name = sanitizePlainText(item["name"] as? String) ?? "Untitled"
             let bundleID = sanitizePlainText(
                 (item["bundleIdentifier"] as? String)
@@ -92,9 +94,13 @@ public enum UniversalSourceParser {
             var resolvedMinOS: String?
             var parsedVersions: [SourceAppVersion] = []
 
-            if let versions = item["versions"] as? [[String: Any]], !versions.isEmpty {
-                for ver in versions {
-                    guard let dlRaw = (ver["downloadURL"] as? String) ?? (ver["down"] as? String),
+            // An invalid sibling must not discard a version list or revive a stale flat URL.
+            let versions = item["versions"] as? [Any]
+            if versions != nil { detectedFormat = .altStoreV2 }
+            if let versions, !versions.isEmpty {
+                for rawVersion in versions {
+                    guard let ver = rawVersion as? [String: Any],
+                          let dlRaw = (ver["downloadURL"] as? String) ?? (ver["down"] as? String),
                           let dlURL = try? validateHTTPSURL(dlRaw)
                     else {
                         continue
@@ -205,7 +211,11 @@ public enum UniversalSourceParser {
             )
         }
 
-        for tweak in rawTweaks {
+        for raw in rawTweaks {
+            guard let tweak = raw as? [String: Any] else {
+                skippedReasons.append("Invalid tweak entry")
+                continue
+            }
             let name = sanitizePlainText(tweak["name"] as? String) ?? "Untitled Tweak"
             let version = sanitizePlainText(tweak["version"] as? String)
             let desc = sanitizePlainText(
