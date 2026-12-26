@@ -6,6 +6,8 @@ class ZMachO
 public:
 	ZMachO();
 	~ZMachO();
+	ZMachO(const ZMachO&) = delete;
+	ZMachO& operator=(const ZMachO&) = delete;
 
 public:
 	bool Init(const char* szFile);

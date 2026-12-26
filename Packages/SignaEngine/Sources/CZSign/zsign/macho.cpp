@@ -14,7 +14,7 @@ ZMachO::ZMachO()
 
 ZMachO::~ZMachO()
 {
-	FreeArchOes();
+	Free();
 }
 
 bool ZMachO::Init(const char* szFile)
@@ -52,16 +52,15 @@ void ZMachO::FreeArchOes()
 		ZArchO* archo = m_arrArchOes[i];
 		delete archo;
 	}
-	m_pBase = NULL;
-	m_sSize = 0;
 	m_arrArchOes.clear();
 }
 
 bool ZMachO::OpenFile(const char* szPath)
 {
-	FreeArchOes();
+	if (!Free()) {
+		return false;
+	}
 
-	m_sSize = 0;
 	m_pBase = (uint8_t*)ZFile::MapFile(szPath, 0, 0, &m_sSize, false);
 	if (NULL != m_pBase) {
 		uint32_t magic = *((uint32_t*)m_pBase);
@@ -93,14 +92,18 @@ bool ZMachO::OpenFile(const char* szPath)
 
 bool ZMachO::CloseFile()
 {
-	if (NULL == m_pBase || m_sSize <= 0) {
-		return false;
+	// Sign normally closes the mapping. Early returns leave it to Free();
+	// only the owner of a live mapping may munmap that address.
+	if (NULL == m_pBase) {
+		return true;
 	}
 
 	if (!ZFile::UnmapFile((void*)m_pBase, m_sSize)) {
 		ZLog::ErrorV(">>> CodeSign write(munmap) failed! Error: %p, %lu, %s\n", m_pBase, m_sSize, strerror(errno));
 		return false;
 	}
+	m_pBase = NULL;
+	m_sSize = 0;
 	return true;
 }
 
