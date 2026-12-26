@@ -7,8 +7,10 @@ import SignaCore
 struct ManagedIPAStorage: Sendable {
     let documents: URL
     let support: URL
+    let temporary: URL
 
-    init(store: SignaStateStore?) throws {
+    init(store: SignaStateStore?, temporary: URL = FileManager.default.temporaryDirectory) throws {
+        self.temporary = temporary
         documents = try store?.documentsDirectory ?? FileManager.default.url(
             for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false
         )
@@ -22,6 +24,11 @@ struct ManagedIPAStorage: Sendable {
     var legacyLibrary: URL { support.appendingPathComponent("Library", isDirectory: true) }
     var legacySigned: URL { support.appendingPathComponent("Signed", isDirectory: true) }
     var downloads: URL { support.appendingPathComponent("Downloads", isDirectory: true) }
+
+    static func isDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+    }
 
     /// Unlink only this IPA. Neither a similarly named folder nor a neighboring file
     /// belongs to the record. Remove an entry directory only when it has become empty.
@@ -59,15 +66,15 @@ struct ManagedIPAStorage: Sendable {
         throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
 
-    static var cacheDirectory: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("SignaCache", isDirectory: true)
+    var cacheDirectory: URL {
+        temporary.appendingPathComponent("SignaCache", isDirectory: true)
     }
 
     func prepareAndMigrate() {
         let fm = FileManager.default
         for (legacy, destination) in [(legacyLibrary, library), (legacySigned, signed)] {
             try? fm.createDirectory(at: destination, withIntermediateDirectories: true)
-            guard legacy != destination,
+            guard legacy != destination, Self.isDirectory(legacy), Self.isDirectory(destination),
                   let items = try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: []) else { continue }
             for item in items {
                 // A collision must keep both copies; moveItem never replaces an existing target.
@@ -78,46 +85,93 @@ struct ManagedIPAStorage: Sendable {
         }
     }
 
-    func measure(activeJobID: UUID?, includeStalePicks: Bool) async -> StorageUsageBreakdown {
+    /// Only exact names created by the engine and picker are ours. A directory
+    /// created in this process may still belong to an open form or a pending copy.
+    private static let workPrefixes = ["SignaWork-", "SignaIPAPick-", "SignaDylibPick-", "SignaCertPick-"]
+
+    private static func knownWorkID(_ name: String, includePicks: Bool) -> UUID? {
+        guard let prefix = workPrefixes.first(where: { name.hasPrefix($0) }),
+              includePicks || prefix == "SignaWork-",
+              let id = UUID(uuidString: String(name.dropFirst(prefix.count))),
+              name == prefix + id.uuidString else { return nil }
+        return id
+    }
+
+    private static func predates(_ info: stat, _ cutoff: Date) -> Bool {
+        // Use whole seconds conservatively: a close call can wait for the next launch.
+        let limit = Int(cutoff.timeIntervalSince1970)
+        return info.st_birthtimespec.tv_sec < limit && info.st_mtimespec.tv_sec < limit
+    }
+
+    /// No deep discovery walk. Only a confirmed, abandoned private work directory
+    /// is removed recursively. Never remove a regular IPA or traverse a symlink.
+    @discardableResult
+    func removeAbandonedFiles(before cutoff: Date, activeJobID: UUID?, includeStalePicks: Bool) -> Int {
+        var removed = 0
+        for root in documents == support ? [signed] : [signed, legacySigned] {
+            let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { continue }
+            for name in names where name.hasPrefix(".") && name.hasSuffix(".partial") {
+                guard let id = UUID(uuidString: String(name.dropFirst().prefix(36))),
+                      name == ".\(id.uuidString).partial", id != activeJobID else { continue }
+                var info = stat()
+                guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, Self.predates(info, cutoff) else { continue }
+                if unlinkat(fd, name, 0) == 0 { removed += 1 }
+            }
+        }
+        visitTemporaryWork(before: cutoff, skipping: activeJobID, includePicks: includeStalePicks) { url in
+            do {
+                try FileManager.default.removeItem(at: url)
+                removed += 1
+            } catch {
+                // A busy or protected folder is retried on a later launch.
+            }
+        }
+        return removed
+    }
+
+    private func visitTemporaryWork(
+        before cutoff: Date, skipping activeJobID: UUID?, includePicks: Bool, visit: (URL) -> Void
+    ) {
+        guard Self.isDirectory(temporary),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: temporary.path) else { return }
+        for name in names {
+            guard let id = Self.knownWorkID(name, includePicks: includePicks), id != activeJobID else { continue }
+            let url = temporary.appendingPathComponent(name, isDirectory: true)
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                  Self.predates(info, cutoff) else { continue }
+            visit(url)
+        }
+    }
+
+    func clearDisposableCache(before cutoff: Date, activeJobID: UUID?, includeStalePicks: Bool) {
+        if Self.isDirectory(cacheDirectory) {
+            try? FileManager.default.removeItem(at: cacheDirectory)
+        }
+        removeAbandonedFiles(before: cutoff, activeJobID: activeJobID, includeStalePicks: includeStalePicks)
+        // Downloads contains durable hand-offs, not disposable cache data.
+    }
+
+    func measure(activeJobID: UUID?, includeStalePicks: Bool, before cutoff: Date = Date()) async -> StorageUsageBreakdown {
         let includeLegacy = documents != support
         let libraryBytes = Self.directorySizeBytes(at: library)
             + (includeLegacy ? Self.directorySizeBytes(at: legacyLibrary) : 0)
         let signedBytes = Self.directorySizeBytes(at: signed)
             + (includeLegacy ? Self.directorySizeBytes(at: legacySigned) : 0)
-        var tempBytes = Self.directorySizeBytes(at: downloads)
+        var tempBytes: Int64 = 0
         #if canImport(UIKit)
-        tempBytes += Self.directorySizeBytes(at: Self.cacheDirectory)
-        tempBytes += Self.orphanedWorkDirectoriesSizeBytes(skippingJobID: activeJobID, includeStalePicks: includeStalePicks)
+        tempBytes += Self.directorySizeBytes(at: cacheDirectory)
+        visitTemporaryWork(before: cutoff, skipping: activeJobID, includePicks: includeStalePicks) {
+            tempBytes += Self.directorySizeBytes(at: $0)
+        }
         tempBytes += Int64(URLCache.shared.currentDiskUsage)
         tempBytes += await SignaImageCache.shared.diskCacheSizeBytes()
         #endif
         return StorageUsageBreakdown(libraryBytes: libraryBytes, signedBytes: signedBytes, tempCacheBytes: tempBytes)
-    }
-
-    private static func orphanedWorkDirectoriesSizeBytes(
-        skippingJobID: UUID?,
-        includeStalePicks: Bool = false
-    ) -> Int64 {
-        let fm = FileManager.default
-        let tmp = fm.temporaryDirectory
-        guard let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) else {
-            return 0
-        }
-        let activeName = skippingJobID.map { "SignaWork-\($0.uuidString)" }
-        var total: Int64 = 0
-        for item in items {
-            let name = item.lastPathComponent
-            let isOrphanedWork = name.hasPrefix("SignaWork-") && name != activeName
-            let isStalePick = includeStalePicks && (
-                name.hasPrefix("SignaIPAPick-")
-                    || name.hasPrefix("SignaDylibPick-")
-                    || name.hasPrefix("SignaCertPick-")
-            )
-            if isOrphanedWork || isStalePick {
-                total += directorySizeBytes(at: item)
-            }
-        }
-        return total
     }
 
     private static func directorySizeBytes(at url: URL) -> Int64 {

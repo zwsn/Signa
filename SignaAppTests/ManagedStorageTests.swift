@@ -101,6 +101,87 @@ extension SignaAppTests {
     }
 
     @MainActor
+    func testColdScanCleansOnlyOwnedAbandonedDirectoriesAndPartialArchives() throws {
+        let fm = FileManager.default
+        let root = try temporaryDirectory()
+        let tmp = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents"))
+        let storage = try ManagedIPAStorage(store: store, temporary: tmp)
+        let active = UUID()
+        let abandoned = UUID()
+        let outside = try temporaryDirectory()
+        let target = outside.appendingPathComponent("user.ipa")
+        try Data([1, 2]).write(to: target)
+        let staleWork = tmp.appendingPathComponent("SignaWork-\(abandoned.uuidString)")
+        let activeWork = tmp.appendingPathComponent("SignaWork-\(active.uuidString)")
+        let picks = ["SignaCertPick", "SignaIPAPick", "SignaDylibPick"].map {
+            tmp.appendingPathComponent("\($0)-\(UUID().uuidString)")
+        }
+        let lookalike = tmp.appendingPathComponent("SignaWork-\(UUID().uuidString)-backup")
+        let linked = tmp.appendingPathComponent("SignaWork-\(UUID().uuidString)")
+        try fm.createSymbolicLink(at: linked, withDestinationURL: outside)
+        for dir in [storage.signed, storage.legacySigned, storage.downloads, staleWork, activeWork, lookalike] + picks {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(at: staleWork.appendingPathComponent("child"), withDestinationURL: outside)
+        let old = storage.signed.appendingPathComponent(".\(abandoned.uuidString).partial")
+        let oldLegacy = storage.legacySigned.appendingPathComponent(".\(UUID().uuidString).partial")
+        let protected = [
+            storage.signed.appendingPathComponent(".\(active.uuidString).partial"),
+            storage.signed.appendingPathComponent(".backup.partial"),
+            storage.signed.appendingPathComponent("signed-\(abandoned.uuidString).ipa"),
+            storage.downloads.appendingPathComponent("\(UUID().uuidString).ipa"),
+            tmp.appendingPathComponent("SignaIPAPick-\(UUID().uuidString)")
+        ]
+        for file in protected + [old, oldLegacy] { try Data([5]).write(to: file) }
+        let link = storage.signed.appendingPathComponent(".\(UUID().uuidString).partial")
+        let hardLink = storage.signed.appendingPathComponent(".\(UUID().uuidString).partial")
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        try fm.linkItem(at: target, to: hardLink)
+        let folder = storage.signed.appendingPathComponent(".\(UUID().uuidString).partial")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+
+        XCTAssertEqual(storage.removeAbandonedFiles(before: .distantPast, activeJobID: nil, includeStalePicks: true), 0)
+        let cutoff = Date().addingTimeInterval(10)
+        XCTAssertEqual(storage.removeAbandonedFiles(before: cutoff, activeJobID: active, includeStalePicks: false), 3)
+        for item in [old, oldLegacy, staleWork] { XCTAssertFalse(fm.fileExists(atPath: item.path)) }
+        for pick in picks { XCTAssertTrue(fm.fileExists(atPath: pick.path)) }
+        XCTAssertEqual(storage.removeAbandonedFiles(before: cutoff, activeJobID: active, includeStalePicks: true), 3)
+        for pick in picks { XCTAssertFalse(fm.fileExists(atPath: pick.path)) }
+        XCTAssertEqual(storage.removeAbandonedFiles(before: cutoff, activeJobID: active, includeStalePicks: true), 0)
+        for item in [linked, activeWork, lookalike, link, hardLink, target, folder] + protected {
+            XCTAssertTrue(fm.fileExists(atPath: item.path), item.lastPathComponent)
+        }
+        XCTAssertEqual(try Data(contentsOf: target), Data([1, 2]))
+    }
+
+    func testCacheClearLeavesPendingIPAsAndRefusesLinkedRoots() throws {
+        let root = try temporaryDirectory()
+        let tmp = try temporaryDirectory()
+        let fm = FileManager.default
+        let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents"))
+        let storage = try ManagedIPAStorage(store: store, temporary: tmp)
+        let outside = try temporaryDirectory()
+        let foreign = outside.appendingPathComponent(".\(UUID().uuidString).partial")
+        try Data([1]).write(to: foreign)
+        try fm.createDirectory(at: storage.documents, withIntermediateDirectories: true)
+        try fm.createDirectory(at: storage.downloads, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: storage.signed, withDestinationURL: outside)
+        try fm.createSymbolicLink(at: storage.legacySigned, withDestinationURL: outside)
+        storage.prepareAndMigrate()
+        let pending = PendingIPADownload(in: storage.downloads)
+        try pending.save()
+        try Data([5, 6]).write(to: pending.stagedURL)
+        try fm.createDirectory(at: storage.cacheDirectory, withIntermediateDirectories: false)
+        try Data([3]).write(to: storage.cacheDirectory.appendingPathComponent("cached"))
+        storage.clearDisposableCache(before: Date().addingTimeInterval(10), activeJobID: nil, includeStalePicks: true)
+        XCTAssertFalse(fm.fileExists(atPath: storage.cacheDirectory.path))
+        XCTAssertEqual(try Data(contentsOf: pending.stagedURL), Data([5, 6]))
+        XCTAssertTrue(fm.fileExists(atPath: pending.ticketURL.path))
+        XCTAssertEqual(try Data(contentsOf: foreign), Data([1]))
+    }
+
+    @MainActor
     func testRemovalFailureLeavesLibraryRecordForRetry() throws {
         let root = try temporaryDirectory()
         let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents"))

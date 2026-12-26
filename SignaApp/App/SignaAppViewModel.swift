@@ -222,6 +222,8 @@ public final class SignaAppViewModel {
     private var otaTimeoutTask: Task<Void, Never>?
     private enum StorageScan { case idle, running, needsRefresh }
     @ObservationIgnored private var storageScan: StorageScan = .idle
+    // Captured before scheduling the first storage scan; never advance it on foregrounding.
+    private static let storageSessionStart = Date()
     private static let localOTAHostingTimeoutSeconds: Int = 180
     #if canImport(UIKit)
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -246,7 +248,7 @@ public final class SignaAppViewModel {
             if stateStore != nil { seedOfficialSourceIfNeeded() }
             wireBackgroundDownloadCallbacks(.shared)
             BackgroundIPADownloadManager.shared.activate()
-            refreshStorageUsage()
+            refreshStorageUsage(removingAbandoned: stateStore != nil)
         }
     }
 
@@ -1436,6 +1438,10 @@ public final class SignaAppViewModel {
     }
 
     public func refreshStorageUsage() {
+        refreshStorageUsage(removingAbandoned: false)
+    }
+
+    private func refreshStorageUsage(removingAbandoned: Bool) {
         // Coalesce requests instead of running full traversals concurrently and
         // discarding all but one of their results.
         guard storageScan == .idle else {
@@ -1446,8 +1452,12 @@ public final class SignaAppViewModel {
         storageScan = .running
         let activeJobID = activeSigningJob?.jobID
         let includeStalePicks = activeJobID == nil && activeIPAImport == nil
+        let cutoff = Self.storageSessionStart
         Task.detached(priority: .utility) { [weak self] in
-            let result = await storage.measure(activeJobID: activeJobID, includeStalePicks: includeStalePicks)
+            if removingAbandoned {
+                storage.removeAbandonedFiles(before: cutoff, activeJobID: activeJobID, includeStalePicks: includeStalePicks)
+            }
+            let result = await storage.measure(activeJobID: activeJobID, includeStalePicks: includeStalePicks, before: cutoff)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 let refreshAgain = self.storageScan == .needsRefresh
@@ -1463,34 +1473,18 @@ public final class SignaAppViewModel {
     }
 
     public func clearCache() {
-        let fm = FileManager.default
-        let cacheDir = ManagedIPAStorage.cacheDirectory
-        try? fm.removeItem(at: cacheDir)
-        try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-
-        let tmp = fm.temporaryDirectory
-        if let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
-            for item in items {
-                let name = item.lastPathComponent
-                if activeSigningJob == nil && (name.hasPrefix("SignaWork-") || name.hasPrefix("SignaDylibPick-")) {
-                    try? fm.removeItem(at: item)
-                } else if activeIPAImport == nil && name.hasPrefix("SignaIPAPick-") {
-                    try? fm.removeItem(at: item)
-                } else if activeSigningJob == nil && activeIPAImport == nil && name.hasPrefix("SignaCertPick-") {
-                    try? fm.removeItem(at: item)
-                }
-            }
-        }
-        // Downloads contains durable hand-offs, not disposable cache data.
-        URLCache.shared.removeAllCachedResponses()
-        #if canImport(UIKit)
-        Task { @MainActor [weak self] in
+        guard let storage = try? ManagedIPAStorage(store: stateStore) else { return }
+        let activeJobID = activeSigningJob?.jobID
+        let includePicks = activeJobID == nil && activeIPAImport == nil
+        let cutoff = Self.storageSessionStart
+        Task.detached(priority: .utility) { [weak self] in
+            storage.clearDisposableCache(before: cutoff, activeJobID: activeJobID, includeStalePicks: includePicks)
+            #if canImport(UIKit)
+            URLCache.shared.removeAllCachedResponses()
             await SignaImageCache.shared.clearDiskCache()
-            self?.refreshStorageUsage()
+            #endif
+            await self?.refreshStorageUsage()
         }
-        #else
-        refreshStorageUsage()
-        #endif
     }
 
     /// Synthetic V2 fixtures for Xcode Previews and UI development (never shipped as built-in feeds).

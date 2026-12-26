@@ -290,7 +290,7 @@ private final class DownloadDelegateState: @unchecked Sendable {
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: create
         ).appendingPathComponent("Signa/Downloads", isDirectory: true)
         if create { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
-        guard PendingIPADownload.isDirectory(dir) else { throw CocoaError(.fileReadNoSuchFile) }
+        guard ManagedIPAStorage.isDirectory(dir) else { throw CocoaError(.fileReadNoSuchFile) }
         return dir
     }
 

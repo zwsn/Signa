@@ -44,8 +44,8 @@ extension SignaAppTests {
 
     @MainActor
     func testBackgroundCompletionWaitsForStagedImportAndStateWrite() async throws {
-        let staging = try temporaryDirectory()
         let root = try temporaryDirectory()
+        let staging = root.appendingPathComponent("Downloads", isDirectory: true)
         let keys = InMemoryKeychainStore()
         let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
@@ -90,6 +90,9 @@ extension SignaAppTests {
         manager.urlSession(session, task: task, didCompleteWithError: nil)
         manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
         await fulfillment(of: [importing], timeout: 2)
+        try ManagedIPAStorage(store: store, temporary: root).clearDisposableCache(
+            before: Date(), activeJobID: nil, includeStalePicks: true
+        )
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path).count, 1)
         XCTAssertEqual(completionCount, 0)
         resume?.resume()

@@ -115,7 +115,7 @@ struct PendingIPADownload: Sendable {
     /// Enumerate only Signa's private, flat transfer directory. Read metadata, not IPA
     /// contents, and never traverse the user's Library to find prospective imports.
     static func scan(in directory: URL, excluding live: Set<UUID>) async -> [Self] {
-        guard isDirectory(directory),
+        guard ManagedIPAStorage.isDirectory(directory),
               let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
         var seen = live
         var results = [Self]()
@@ -157,7 +157,8 @@ struct PendingIPADownload: Sendable {
         let folder = destination.deletingLastPathComponent()
         let staged = fm.fileExists(atPath: stagedURL.path)
         if !staged {
-            guard record.publication != nil, Self.isDirectory(storage.library), Self.isDirectory(folder) else {
+            guard record.publication != nil, ManagedIPAStorage.isDirectory(storage.library),
+                  ManagedIPAStorage.isDirectory(folder) else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
         }
@@ -202,10 +203,5 @@ struct PendingIPADownload: Sendable {
             if created { _ = unlinkat(root, folder, AT_REMOVEDIR) }
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
-    }
-
-    static func isDirectory(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
 }
