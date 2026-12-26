@@ -239,14 +239,13 @@ public final class SignaAppViewModel {
         enablePersistence: Bool? = nil
     ) {
         let shouldPersist = enablePersistence ?? (signingEngine == nil)
-        if shouldPersist {
-            Self.prepareSharedDocumentsDirectoriesAndMigrateLegacy()
-        }
+        let store = shouldPersist ? SignaStateStore() : nil
+        if let store { try? ManagedIPAStorage(store: store).prepareAndMigrate() }
         self.init(
             signingEngine: signingEngine,
             keychainStore: keychainStore,
             syncClient: syncClient,
-            stateStore: shouldPersist ? SignaStateStore() : nil
+            stateStore: store
         )
         if shouldPersist {
             if stateStore != nil { seedOfficialSourceIfNeeded() }
@@ -1725,45 +1724,24 @@ public final class SignaAppViewModel {
     }
 
     public func refreshStorageUsage() {
+        guard let storage = try? ManagedIPAStorage(store: stateStore) else { return }
         storageRefreshGeneration &+= 1
         let generation = storageRefreshGeneration
         let activeJobID = activeSigningJob?.jobID
-        let includeStalePicks = activeSigningJob == nil && activeIPAImport == nil
-        guard let storage = try? ManagedIPAStorage(store: stateStore) else { return }
-        let cacheDir = managedCacheDirectory()
-
+        let includeStalePicks = activeJobID == nil && activeIPAImport == nil
         Task.detached(priority: .utility) { [weak self] in
-            let libBytes = Self.directorySizeBytes(at: storage.library) + Self.directorySizeBytes(at: storage.legacyLibrary)
-            let signedBytes = Self.directorySizeBytes(at: storage.signed) + Self.directorySizeBytes(at: storage.legacySigned)
-            let downloadsBytes = Self.directorySizeBytes(at: storage.downloads)
-            #if canImport(UIKit)
-            let tmpCache = Self.directorySizeBytes(at: cacheDir)
-            let staleWork = Self.orphanedWorkDirectoriesSizeBytes(
-                skippingJobID: activeJobID,
-                includeStalePicks: includeStalePicks
-            )
-            let urlCacheBytes = Int64(URLCache.shared.currentDiskUsage)
-            let imageBytes = await SignaImageCache.shared.diskCacheSizeBytes()
-            let totalTemp = tmpCache + staleWork + urlCacheBytes + downloadsBytes + imageBytes
-            #else
-            let totalTemp = downloadsBytes
-            #endif
-            let breakdown = StorageUsageBreakdown(
-                libraryBytes: libBytes,
-                signedBytes: signedBytes,
-                tempCacheBytes: totalTemp
-            )
+            let result = await storage.measure(activeJobID: activeJobID, includeStalePicks: includeStalePicks)
             await MainActor.run { [weak self] in
                 guard let self, self.storageRefreshGeneration == generation else { return }
-                self.storageBreakdown = breakdown
-                self.cacheSizeBytes = totalTemp
+                self.storageBreakdown = result
+                self.cacheSizeBytes = result.tempCacheBytes
             }
         }
     }
 
     public func clearCache() {
         let fm = FileManager.default
-        let cacheDir = managedCacheDirectory()
+        let cacheDir = ManagedIPAStorage.cacheDirectory
         try? fm.removeItem(at: cacheDir)
         try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
@@ -1794,122 +1772,10 @@ public final class SignaAppViewModel {
         #endif
     }
 
-    nonisolated private static func legacyLibraryDirectory() -> URL? {
-        guard let base = try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
-        ) else {
-            return nil
-        }
-        return base.appendingPathComponent("Signa/Library", isDirectory: true)
-    }
-
-    nonisolated private static func legacySignedDirectory() -> URL? {
-        guard let base = try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
-        ) else {
-            return nil
-        }
-        return base.appendingPathComponent("Signa/Signed", isDirectory: true)
-    }
-
-    /// Creates shared `Documents/{Library,Signed}` folders so iOS Files app shows them immediately,
-    /// and migrates any legacy IPAs out of private `Application Support/Signa/{Library,Signed}`.
-    private static func prepareSharedDocumentsDirectoriesAndMigrateLegacy() {
-        let fm = FileManager.default
-        guard let docs = try? fm.url(
-            for: .documentDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ) else {
-            return
-        }
-        let targetLibrary = docs.appendingPathComponent("Library", isDirectory: true)
-        let targetSigned = docs.appendingPathComponent("Signed", isDirectory: true)
-        try? fm.createDirectory(at: targetLibrary, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: targetSigned, withIntermediateDirectories: true)
-
-        for (legacy, destination) in [
-            (legacyLibraryDirectory(), targetLibrary),
-            (legacySignedDirectory(), targetSigned),
-        ] {
-            guard let legacy, fm.fileExists(atPath: legacy.path),
-                  let items = try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: nil)
-            else {
-                continue
-            }
-            for item in items {
-                let target = destination.appendingPathComponent(item.lastPathComponent)
-                if !fm.fileExists(atPath: target.path) {
-                    try? fm.moveItem(at: item, to: target)
-                }
-            }
-            if let remaining = try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: nil), remaining.isEmpty {
-                try? fm.removeItem(at: legacy)
-            }
-        }
-    }
-
-    private func managedCacheDirectory() -> URL {
-        let base = FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("SignaCache", isDirectory: true)
-    }
-
     private func sanitizeFilename(_ raw: String) -> String {
         let cleaned = raw.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
         let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return trimmed.isEmpty ? "app.ipa" : trimmed
-    }
-
-    nonisolated private static func orphanedWorkDirectoriesSizeBytes(
-        skippingJobID: UUID?,
-        includeStalePicks: Bool = false
-    ) -> Int64 {
-        let fm = FileManager.default
-        let tmp = fm.temporaryDirectory
-        guard let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) else {
-            return 0
-        }
-        let activeName = skippingJobID.map { "SignaWork-\($0.uuidString)" }
-        var total: Int64 = 0
-        for item in items {
-            let name = item.lastPathComponent
-            let isOrphanedWork = name.hasPrefix("SignaWork-") && name != activeName
-            let isStalePick = includeStalePicks && (
-                name.hasPrefix("SignaIPAPick-")
-                    || name.hasPrefix("SignaDylibPick-")
-                    || name.hasPrefix("SignaCertPick-")
-            )
-            if isOrphanedWork || isStalePick {
-                total += directorySizeBytes(at: item)
-            }
-        }
-        return total
-    }
-
-    nonisolated private static func directorySizeBytes(at url: URL) -> Int64 {
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return 0
-        }
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-               vals.isRegularFile == true,
-               let size = vals.fileSize {
-                total += Int64(size)
-            }
-        }
-        return total
     }
 
     /// Synthetic V2 fixtures for Xcode Previews and UI development (never shipped as built-in feeds).

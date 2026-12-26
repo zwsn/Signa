@@ -389,14 +389,14 @@ final class SignaStateStore: @unchecked Sendable {
             guard isSafeRelativePath(inner) else { return nil }
             return documentsDirectory.appendingPathComponent(inner)
         }
-        // Legacy records stored under Application Support/Signa/{Library,Signed}: prefer migrated Documents copy.
-        if relativePath.hasPrefix("Library/") || relativePath.hasPrefix("Signed/") {
-            let migrated = documentsDirectory.appendingPathComponent(relativePath)
-            if FileManager.default.fileExists(atPath: migrated.path) {
-                return migrated
-            }
+        // A migration collision leaves the original in place. Don't silently bind a
+        // verified record to an unrelated Documents file with the same name.
+        let original = baseDirectory.appendingPathComponent(relativePath)
+        if (relativePath.hasPrefix("Library/") || relativePath.hasPrefix("Signed/")),
+           !FileManager.default.fileExists(atPath: original.path) {
+            return documentsDirectory.appendingPathComponent(relativePath)
         }
-        return baseDirectory.appendingPathComponent(relativePath)
+        return original
     }
 
     private func isSafeRelativePath(_ path: String) -> Bool {

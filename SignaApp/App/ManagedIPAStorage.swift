@@ -58,4 +58,84 @@ struct ManagedIPAStorage: Sendable {
         guard code != ENOENT else { return }
         throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
+
+    static var cacheDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("SignaCache", isDirectory: true)
+    }
+
+    func prepareAndMigrate() {
+        let fm = FileManager.default
+        for (legacy, destination) in [(legacyLibrary, library), (legacySigned, signed)] {
+            try? fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            guard legacy != destination,
+                  let items = try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: []) else { continue }
+            for item in items {
+                // A collision must keep both copies; moveItem never replaces an existing target.
+                try? fm.moveItem(at: item, to: destination.appendingPathComponent(item.lastPathComponent))
+            }
+            // Unlike recursive removal, this succeeds only while the folder is still empty.
+            _ = rmdir(legacy.path)
+        }
+    }
+
+    func measure(activeJobID: UUID?, includeStalePicks: Bool) async -> StorageUsageBreakdown {
+        let includeLegacy = documents != support
+        let libraryBytes = Self.directorySizeBytes(at: library)
+            + (includeLegacy ? Self.directorySizeBytes(at: legacyLibrary) : 0)
+        let signedBytes = Self.directorySizeBytes(at: signed)
+            + (includeLegacy ? Self.directorySizeBytes(at: legacySigned) : 0)
+        var tempBytes = Self.directorySizeBytes(at: downloads)
+        #if canImport(UIKit)
+        tempBytes += Self.directorySizeBytes(at: Self.cacheDirectory)
+        tempBytes += Self.orphanedWorkDirectoriesSizeBytes(skippingJobID: activeJobID, includeStalePicks: includeStalePicks)
+        tempBytes += Int64(URLCache.shared.currentDiskUsage)
+        tempBytes += await SignaImageCache.shared.diskCacheSizeBytes()
+        #endif
+        return StorageUsageBreakdown(libraryBytes: libraryBytes, signedBytes: signedBytes, tempCacheBytes: tempBytes)
+    }
+
+    private static func orphanedWorkDirectoriesSizeBytes(
+        skippingJobID: UUID?,
+        includeStalePicks: Bool = false
+    ) -> Int64 {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        guard let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) else {
+            return 0
+        }
+        let activeName = skippingJobID.map { "SignaWork-\($0.uuidString)" }
+        var total: Int64 = 0
+        for item in items {
+            let name = item.lastPathComponent
+            let isOrphanedWork = name.hasPrefix("SignaWork-") && name != activeName
+            let isStalePick = includeStalePicks && (
+                name.hasPrefix("SignaIPAPick-")
+                    || name.hasPrefix("SignaDylibPick-")
+                    || name.hasPrefix("SignaCertPick-")
+            )
+            if isOrphanedWork || isStalePick {
+                total += directorySizeBytes(at: item)
+            }
+        }
+        return total
+    }
+
+    private static func directorySizeBytes(at url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               vals.isRegularFile == true,
+               let size = vals.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
 }

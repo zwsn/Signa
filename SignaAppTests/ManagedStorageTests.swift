@@ -3,6 +3,36 @@ import SignaCore
 import XCTest
 
 extension SignaAppTests {
+    @MainActor
+    func testMigrationKeepsCollidingOriginalAndItsRecord() async throws {
+        let fm = FileManager.default
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents"))
+        let storage = try ManagedIPAStorage(store: store)
+        let keys = InMemoryKeychainStore()
+        for dir in [storage.legacySigned, storage.legacyLibrary, storage.library] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let original = storage.legacyLibrary.appendingPathComponent("same-name.ipa")
+        let other = storage.library.appendingPathComponent("same-name.ipa")
+        try Data([1, 2]).write(to: original)
+        try Data([3]).write(to: other)
+        try Data([4, 5, 6]).write(to: storage.legacySigned.appendingPathComponent("demo.ipa"))
+        let old = ImportedAppItem(displayName: "Demo", bundleIdentifier: "demo.app", version: "1", fileSizeBytes: 2, ipaURL: original)
+        saveSnapshot(to: store, apps: [old])
+        storage.prepareAndMigrate()
+        XCTAssertEqual(try Data(contentsOf: original), Data([1, 2]))
+        XCTAssertEqual(try Data(contentsOf: other), Data([3]))
+        XCTAssertFalse(fm.fileExists(atPath: storage.legacySigned.path))
+        XCTAssertEqual(try Data(contentsOf: storage.signed.appendingPathComponent("demo.ipa")), Data([4, 5, 6]))
+
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        XCTAssertEqual(model.apps.first?.ipaURL, original)
+        let size = await storage.measure(activeJobID: nil, includeStalePicks: false)
+        XCTAssertEqual(size.libraryBytes, 3)
+        XCTAssertEqual(size.signedBytes, 3)
+    }
+
     func testRemovalOnlyUnlinksOneManagedIPAAndNeverRecurses() throws {
         let fm = FileManager.default
         let root = try temporaryDirectory()
