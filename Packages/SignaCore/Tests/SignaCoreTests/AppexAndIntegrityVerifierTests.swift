@@ -381,4 +381,51 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
             XCTFail("Expected Watch app to fail explicit profile extensionsIntegrity check")
         }
     }
+
+    func testSignatureCommandMustFitEntirelyInItsOwnSlice() throws {
+        let thin = makeMinimalMachO64(includeCodeSignature: true)
+        XCTAssertTrue(try MachOSignatureInspector.hasCodeSignatureLoadCommand(in: thin))
+        var overlap = thin
+        overlap[40] = 16
+        var repeated = thin
+        repeated[16] = 2
+        for data in [overlap, repeated, Data(thin.dropLast())] {
+            XCTAssertNotEqual(try? MachOSignatureInspector.hasCodeSignatureLoadCommand(in: data), true)
+        }
+
+        func fat(_ size: UInt32) -> Data {
+            let words: [UInt32] = [0xCAFE_BABE, 1, 0x0100_000C, 0, 28, size, 0]
+            return words.map(\.bigEndian).withUnsafeBytes { Data($0) } + thin
+        }
+        XCTAssertTrue(try MachOSignatureInspector.hasCodeSignatureLoadCommand(in: fat(UInt32(thin.count))))
+        XCTAssertNotEqual(try? MachOSignatureInspector.hasCodeSignatureLoadCommand(in: fat(48)), true)
+        XCTAssertNotEqual(try? MachOSignatureInspector.hasCodeSignatureLoadCommand(in: fat(.max)), true)
+
+        let entry: [UInt32] = [0x0100_000C, 0, 48, UInt32(thin.count), 0]
+        let table: [UInt32] = [0xCAFE_BABE, 2] + entry + entry
+        let overlapping = table.map(\.bigEndian).withUnsafeBytes { Data($0) } + thin
+        XCTAssertThrowsError(try MachOSignatureInspector.hasCodeSignatureLoadCommand(in: overlapping))
+    }
+
+    func testFat64SignatureRangesAreCheckedBeforeConvertingToInt() throws {
+        let thin = makeMinimalMachO64(includeCodeSignature: true)
+        func image(offset: UInt64 = 40, size: UInt64 = UInt64(thin.count)) -> Data {
+            let words: [UInt32] = [0xCAFE_BABF, 1, 0x0100_000C, 0,
+                                   UInt32(offset >> 32), UInt32(truncatingIfNeeded: offset),
+                                   UInt32(size >> 32), UInt32(truncatingIfNeeded: size), 0, 0]
+            return words.map(\.bigEndian).withUnsafeBytes { Data($0) } + thin
+        }
+        let valid = image()
+        XCTAssertTrue(try MachOSignatureInspector.hasCodeSignatureLoadCommand(in: valid))
+        let shifted = (Data([0]) + valid).dropFirst()
+        XCTAssertTrue(try MachOSignatureInspector.hasCodeSignatureLoadCommand(in: shifted))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for bytes in [image(offset: .max), image(offset: UInt64(Int.max)), image(size: .max),
+                      image(size: 48), Data(valid.prefix(39))] {
+            XCTAssertNotEqual(try? MachOSignatureInspector.hasCodeSignatureLoadCommand(in: bytes), true)
+            try bytes.write(to: file)
+            XCTAssertNil(MachOSignatureInspector.embeddedEntitlementsPlist(at: file))
+        }
+    }
 }
