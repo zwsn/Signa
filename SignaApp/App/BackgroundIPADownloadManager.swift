@@ -375,7 +375,7 @@ private final class DownloadDelegateState: @unchecked Sendable {
                 guard !pending.preparedForPublication, !pendingFiles.contains(pending.id) else {
                     throw CocoaError(.fileWriteFileExists)
                 }
-                try FileManager.default.moveItem(at: location, to: pending.stagedURL)
+                try pending.stageTemporaryFile(at: location)
                 pendingFiles.insert(pending.id)
                 return pending
             }

@@ -428,6 +428,36 @@ extension SignaAppTests {
     }
 
     @MainActor
+    func testRedeliveredTemporaryFilePreservesTheFirstStagedCopy() async throws {
+        let fixture = try downloadFixture()
+        let ticket = try fixture.staged()
+        let fm = FileManager.default
+        let original = try fm.attributesOfItem(atPath: ticket.stagedURL.path)[.systemFileNumber] as? NSNumber
+        let replay = fixture.root.appendingPathComponent("second-delivery")
+        try fm.copyItem(at: ticket.stagedURL, to: replay)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        task.taskDescription = ticket.taskDescription
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [task] }.value
+        let finished = expectation(description: "redelivered task persisted")
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) { finished.fulfill() }
+        manager.urlSession(session, downloadTask: task, didFinishDownloadingTo: replay)
+        manager.urlSession(session, task: task, didCompleteWithError: nil)
+        manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertTrue(model.downloadErrors.isEmpty)
+        XCTAssertTrue(model.activeDownloads.isEmpty)
+        let restored = try XCTUnwrap(fixture.store.load(keychainStore: InMemoryKeychainStore()))
+        XCTAssertEqual(restored.apps.map(\.id), [ticket.id])
+        let app = try XCTUnwrap(restored.apps.first)
+        let published = try fm.attributesOfItem(atPath: app.ipaURL.path)[.systemFileNumber] as? NSNumber
+        XCTAssertEqual(try XCTUnwrap(original), published)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+    }
+
+    @MainActor
     func testLateTerminalCallbackCannotDiscardFileClaimedByLaunchRecovery() async throws {
         let fixture = try downloadFixture()
         let ticket = try fixture.staged()

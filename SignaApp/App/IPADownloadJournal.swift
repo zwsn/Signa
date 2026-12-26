@@ -235,6 +235,17 @@ struct PendingIPADownload: Sendable {
         _ = unlink(ticketURL.path)
     }
 
+    func stageTemporaryFile(at location: URL) throws {
+        do {
+            try FileManager.default.moveItem(at: location, to: stagedURL)
+        } catch CocoaError.fileWriteFileExists where record.request != nil {
+            // The same task may be delivered again after a process exit between
+            // staging and its terminal callback. Keep our first regular file;
+            // URLSession owns the second location and will remove it on return.
+            _ = try FileStamp(stagedURL)
+        }
+    }
+
     func prepareForLibrary(in storage: ManagedIPAStorage, context: SourceDownloadContext?) async throws -> ImportedAppItem {
         try Task.checkCancellation()
         let fm = FileManager.default
