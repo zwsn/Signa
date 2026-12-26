@@ -141,6 +141,12 @@ targets:
       # via #filePath, not a compiled or copied localization in the test bundle.
       - path: SignaAppTests
       - path: SignaApp/App/SignaAppViewModel.swift
+      - path: SignaApp/App/SignaAppViewModel+Certificates.swift
+      - path: SignaApp/App/SignaAppViewModel+Downloads.swift
+      - path: SignaApp/App/SignaAppViewModel+Library.swift
+      - path: SignaApp/App/SignaAppViewModel+LocalOTA.swift
+      - path: SignaApp/App/SignaAppViewModel+Preview.swift
+      - path: SignaApp/App/SignaAppViewModel+Signing.swift
       - path: SignaApp/App/SignaStateStore.swift
       - path: SignaApp/App/ManagedIPAStorage.swift
       - path: SignaApp/App/IPATransfer.swift
