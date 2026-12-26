@@ -1,8 +1,7 @@
 import Foundation
 import SignaCore
 
-/// Preserve the original lightweight task description across upgrades. Only the in-process
-/// key includes the feed endpoint; a private feed URL never goes into taskDescription.
+/// Keep the old task description readable across upgrades. New tasks use only an opaque ID.
 struct SourceDownloadContext: Sendable {
     let key: String
     let name: String
@@ -18,6 +17,15 @@ struct SourceDownloadContext: Sendable {
         hostname = entry.sourceHostname
         sourceURL = entry.sourceURL
         self.version = version
+    }
+
+    init(origin: DownloadOrigin, source: SubscribedSource) {
+        key = "\(source.feedURL.absoluteString)::\(origin.bundleIdentifier)::\(origin.version)"
+        name = origin.name
+        bundleIdentifier = origin.bundleIdentifier
+        hostname = source.hostname
+        sourceURL = source.feedURL
+        version = origin.version
     }
 
     static func key(for entry: SourceAppEntry, version: String) -> String {
@@ -76,8 +84,10 @@ final class BackgroundIPADownloadManager: NSObject {
     private var backgroundSession: URLSession?
 
     var onRestore: ((String, URL) -> SourceDownloadContext?)?
+    var onRestoreOrigin: ((DownloadOrigin) -> SourceDownloadContext?)?
+    var onRecover: ((PendingIPADownload) async -> Void)?
     var onProgress: ((SourceDownloadContext, Int64, Int64) -> Void)?
-    var onComplete: ((SourceDownloadContext?, URL) async -> Void)?
+    var onComplete: ((SourceDownloadContext?, PendingIPADownload) async -> Void)?
     var onFailure: ((SourceDownloadContext?, Error) -> Void)?
     var onFinishEvents: ((@escaping () -> Void) -> Void)?
 
@@ -105,12 +115,24 @@ final class BackgroundIPADownloadManager: NSObject {
         endedDuringReconnect = []
         return Task { @MainActor in
             let snapshot = await fetch()
+            var live = Set<UUID>()
             for case let task as URLSessionDownloadTask in snapshot {
                 let id = task.taskIdentifier
+                if task.state != .completed, let transfer = PendingIPADownload.identifier(task.taskDescription) {
+                    live.insert(transfer)
+                }
                 guard task.state == .running || task.state == .suspended,
                       endedDuringReconnect?.contains(id) == false, registrations[id] == nil,
                       case .active(let context?) = registration(for: task) else { continue }
                 onProgress?(context, task.countOfBytesReceived, task.countOfBytesExpectedToReceive)
+            }
+            // Recover interrupted local hand-offs one at a time, without restarting HTTP requests.
+            if let onRecover, let directory = try? state.directory() {
+                for pending in await PendingIPADownload.scan(in: directory, excluding: live) {
+                    guard state.claim(pending) else { continue }
+                    await onRecover(pending)
+                    state.release(pending)
+                }
             }
             endedDuringReconnect = nil
             finishEventsIfReady()
@@ -145,15 +167,31 @@ final class BackgroundIPADownloadManager: NSObject {
         var request = URLRequest(url: verified)
         request.timeoutInterval = 300
         let task = backgroundSession.downloadTask(with: request)
-        task.taskDescription = context.taskDescription
-        registrations[task.taskIdentifier] = .active(context)
-        tasks[context.key] = task
+        do {
+            try register(task, context: context)
+        } catch {
+            registrations[task.taskIdentifier] = .cancelled
+            task.cancel()
+            throw error
+        }
         task.resume()
         return true
     }
 
+    /// The request is still suspended. Failure to journal must not start an untracked transfer.
+    func register(_ task: URLSessionDownloadTask, context: SourceDownloadContext) throws {
+        let ticket = PendingIPADownload(
+            in: try state.directory(create: true), context: context, request: task.originalRequest?.url
+        )
+        try ticket.save()
+        task.taskDescription = ticket.taskDescription
+        registrations[task.taskIdentifier] = .active(context)
+        tasks[context.key] = task
+    }
+
     func cancelDownload(key: String) {
         guard let task = tasks.removeValue(forKey: key) else { return }
+        state.discard(task)
         if registrations[task.taskIdentifier] != nil {
             registrations[task.taskIdentifier] = .cancelled
             task.cancel()
@@ -165,12 +203,16 @@ final class BackgroundIPADownloadManager: NSObject {
         if let known = registrations[id] { return known }
         // The startup snapshot and the first delegate callback may arrive in either order.
         var context: SourceDownloadContext?
-        if let description = task.taskDescription, let url = task.originalRequest?.url {
+        if let transfer = try? PendingIPADownload.registered(in: state.directory(), for: task),
+           let origin = transfer.origin {
+            context = onRestoreOrigin?(origin)
+        } else if let description = task.taskDescription, let url = task.originalRequest?.url {
             context = onRestore?(description, url)
         }
         if let context {
             guard tasks[context.key] == nil else {
                 registrations[id] = .cancelled
+                state.discard(task)
                 task.cancel()
                 return .cancelled
             }
@@ -180,61 +222,76 @@ final class BackgroundIPADownloadManager: NSObject {
         return .active(context)
     }
 
-    private func receive(_ task: URLSessionDownloadTask, result: Result<URL, Error>) {
+    private func receive(_ task: URLSessionDownloadTask, result: Result<PendingIPADownload, Error>?) {
         endedDuringReconnect?.insert(task.taskIdentifier)
+        // Recovery or a prior callback already owns this file. Never manufacture
+        // a second registration or let a late callback touch a replacement task.
+        guard let result else {
+            if case .active(let context?) = registrations.removeValue(forKey: task.taskIdentifier),
+               tasks[context.key]?.taskIdentifier == task.taskIdentifier {
+                tasks.removeValue(forKey: context.key)
+                onFailure?(context, URLError(.cancelled))
+            }
+            finishEventsIfReady()
+            return
+        }
         let registration = registration(for: task)
         registrations.removeValue(forKey: task.taskIdentifier)
         guard case .active(let context) = registration else {
-            if case .success(let url) = result { state.releaseFile(url) }
+            if case .success(let pending) = result {
+                pending.discard()
+                state.release(pending)
+            }
             finishEventsIfReady()
             return
         }
         switch result {
         case .failure(let error):
+            state.discard(task)
             if let context { tasks.removeValue(forKey: context.key) }
             onFailure?(context, error)
-        case .success(let url):
+        case .success(let pending):
             Task { @MainActor in
                 defer {
                     if let context, tasks[context.key]?.taskIdentifier == task.taskIdentifier {
                         tasks.removeValue(forKey: context.key)
                     }
-                    state.releaseFile(url)
+                    state.release(pending)
                     finishEventsIfReady()
                 }
-                if let context, tasks[context.key]?.taskIdentifier != task.taskIdentifier { return }
-                await onComplete?(context, url)
+                if let context, tasks[context.key]?.taskIdentifier != task.taskIdentifier {
+                    pending.discard()
+                    return
+                }
+                await onComplete?(context, pending)
             }
         }
-    }
-
-    func clearStagingIfIdle() {
-        state.clearStagingIfIdle()
-    }
-
-    nonisolated static func stagingDirectory() throws -> URL {
-        let base = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )
-        let dir = base.appendingPathComponent("Signa/Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
     }
 }
 
 /// Per-task data is confined to the session's serial delegate queue. Only staged file
-/// ownership crosses queues; cache clearing must never race a move or an import.
+/// ownership crosses queues. A launch scan and a terminal callback must not import twice.
 private final class DownloadDelegateState: @unchecked Sendable {
-    private var outcomes: [Int: Result<URL, Error>] = [:]
+    private var outcomes: [Int: Result<PendingIPADownload, Error>] = [:]
     private var lastProgressEmit: [Int: ContinuousClock.Instant] = [:]
     private let stagingRoot: URL?
     private let lock = NSLock()
-    private var pendingFiles = 0
+    private var pendingFiles = Set<UUID>()
 
     init(stagingRoot: URL?) { self.stagingRoot = stagingRoot }
 
     var hasPendingFiles: Bool {
-        lock.withLock { pendingFiles != 0 }
+        lock.withLock { !pendingFiles.isEmpty }
+    }
+
+    func directory(create: Bool = false) throws -> URL {
+        let fm = FileManager.default
+        let dir = try stagingRoot ?? fm.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: create
+        ).appendingPathComponent("Signa/Downloads", isDirectory: true)
+        if create { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        guard PendingIPADownload.isDirectory(dir) else { throw CocoaError(.fileReadNoSuchFile) }
+        return dir
     }
 
     func shouldEmitProgress(id: Int, bytesWritten: Int64, totalExpected: Int64) -> Bool {
@@ -263,39 +320,75 @@ private final class DownloadDelegateState: @unchecked Sendable {
             }
             // URLSession removes location when this callback returns. Claim the file synchronously.
             return try lock.withLock {
-                let dir = try stagingRoot ?? BackgroundIPADownloadManager.stagingDirectory()
-                let destination = dir.appendingPathComponent("\(UUID().uuidString).ipa")
-                try FileManager.default.moveItem(at: location, to: destination)
-                pendingFiles += 1
-                return destination
+                let dir = try directory(create: true)
+                let pending = try PendingIPADownload.registered(in: dir, for: task) ?? PendingIPADownload(in: dir)
+                guard !pending.preparedForPublication, !pendingFiles.contains(pending.id) else {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+                try FileManager.default.moveItem(at: location, to: pending.stagedURL)
+                pendingFiles.insert(pending.id)
+                return pending
             }
         }
     }
 
     /// didCompleteWithError is the single terminal event, including after a successful stage.
-    func finish(id: Int, error: Error?) -> Result<URL, Error> {
+    func finish(task: URLSessionDownloadTask, error: Error?) -> Result<PendingIPADownload, Error>? {
+        let id = task.taskIdentifier
         lastProgressEmit.removeValue(forKey: id)
-        guard let result = outcomes.removeValue(forKey: id) else {
-            return .failure(error ?? URLError(.cannotCreateFile))
+        let result = outcomes.removeValue(forKey: id)
+        if case .success(let pending) = result {
+            if let error {
+                pending.discard()
+                release(pending)
+                return .failure(error)
+            }
+            return result
         }
-        if let error, case .success(let url) = result {
-            releaseFile(url)
-            return .failure(error)
+        let failure = result ?? .failure(error ?? URLError(.cannotCreateFile))
+        guard let token = PendingIPADownload.identifier(task.taskDescription) else { return failure }
+        // A task may deliver didComplete in a different process than didFinishDownloading.
+        // Resolve the claim and check for an earlier acknowledgement in one critical section.
+        return lock.withLock {
+            guard !pendingFiles.contains(token) else { return nil }
+            do {
+                guard let pending = try PendingIPADownload.registered(in: directory(), for: task),
+                      !pending.preparedForPublication else { return nil }
+                guard result == nil, error == nil, FileManager.default.fileExists(atPath: pending.stagedURL.path) else {
+                    if error != nil { _ = unlink(pending.stagedURL.path) }
+                    return failure
+                }
+                pendingFiles.insert(token)
+                return .success(pending)
+            } catch let e as POSIXError where e.code == .ENOENT {
+                return nil
+            } catch {
+                return failure
+            }
         }
-        return result
     }
 
-    func releaseFile(_ url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        lock.withLock { pendingFiles -= 1 }
+    func claim(_ pending: PendingIPADownload) -> Bool {
+        lock.withLock {
+            guard !pendingFiles.contains(pending.id),
+                  FileManager.default.fileExists(atPath: pending.stagedURL.path)
+                    || (pending.preparedForPublication && FileManager.default.fileExists(atPath: pending.ticketURL.path))
+            else { return false }
+            pendingFiles.insert(pending.id)
+            return true
+        }
     }
 
-    func clearStagingIfIdle() {
-        guard lock.try() else { return }
-        defer { lock.unlock() }
-        guard pendingFiles == 0, let dir = try? stagingRoot ?? BackgroundIPADownloadManager.stagingDirectory() else { return }
-        try? FileManager.default.removeItem(at: dir)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    func release(_ pending: PendingIPADownload) {
+        _ = lock.withLock { pendingFiles.remove(pending.id) }
+    }
+
+    func discard(_ task: URLSessionDownloadTask) {
+        lock.withLock {
+            guard let ticket = try? PendingIPADownload.registered(in: directory(), for: task),
+                  !ticket.preparedForPublication else { return }
+            ticket.discard()
+        }
     }
 }
 
@@ -345,7 +438,7 @@ extension BackgroundIPADownloadManager: URLSessionDownloadDelegate {
         didCompleteWithError error: Error?
     ) {
         guard let download = task as? URLSessionDownloadTask else { return }
-        let result = state.finish(id: task.taskIdentifier, error: error)
+        let result = state.finish(task: download, error: error)
         DispatchQueue.main.async { self.receive(download, result: result) }
     }
 

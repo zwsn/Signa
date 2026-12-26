@@ -4,7 +4,7 @@ import SignaEngine
 import XCTest
 
 extension SignaAppTests {
-    private func subscription(_ channel: String, oldIPA: String = "old") throws -> SubscribedSource {
+    func subscription(_ channel: String, oldIPA: String = "old") throws -> SubscribedSource {
         let url = URL(string: "https://feed.example/index?channel=\(channel)")!
         let data = Data("""
         {"apps":[{"name":"Demo","bundleIdentifier":"example.demo","versions":[
@@ -72,7 +72,7 @@ extension SignaAppTests {
             }
             let saved = root.appendingPathComponent("saved.ipa")
             do {
-                try FileManager.default.moveItem(at: file, to: saved)
+                try FileManager.default.moveItem(at: file.stagedURL, to: saved)
             } catch {
                 XCTFail("Staged file disappeared during import: \(error)")
             }
@@ -90,7 +90,6 @@ extension SignaAppTests {
         manager.urlSession(session, task: task, didCompleteWithError: nil)
         manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
         await fulfillment(of: [importing], timeout: 2)
-        manager.clearStagingIfIdle()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.path).count, 1)
         XCTAssertEqual(completionCount, 0)
         resume?.resume()

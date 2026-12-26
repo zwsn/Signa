@@ -334,6 +334,20 @@ public final class SignaAppViewModel {
             guard let self else { return nil }
             return SourceDownloadContext.restore(description: description, originalURL: originalURL, sources: self.sources)
         }
+        manager.onRestoreOrigin = { [weak self] origin in
+            guard let self else { return nil }
+            return origin.resolve(in: self.sources)
+        }
+        manager.onRecover = { [weak self] transfer in
+            guard let self, self.stateStore != nil else { return }
+            // Replaying an old hand-off must not clear a new download or replay its haptics.
+            do {
+                _ = try await self.indexBackgroundIPA(transfer, context: transfer.origin?.resolve(in: self.sources))
+            } catch {
+                Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.signa.app", category: "Downloads")
+                    .error("Could not recover a pending IPA download.")
+            }
+        }
         manager.onProgress = { [weak self] context, bytesWritten, totalExpected in
             guard let self else { return }
             var state = self.activeDownloads[context.key] ?? context.initialState
@@ -343,7 +357,7 @@ public final class SignaAppViewModel {
             self.activeDownloads[context.key] = state
             self.syncLiveActivity()
         }
-        manager.onComplete = { [weak self] context, stagedFileURL in
+        manager.onComplete = { [weak self] context, transfer in
             guard let self else { return }
             if let context {
                 self.activeDownloads.removeValue(forKey: context.key)
@@ -351,10 +365,7 @@ public final class SignaAppViewModel {
             }
             if !self.activeDownloads.isEmpty { self.syncLiveActivity() }
             do {
-                let metadata = context.map { (hostname: $0.hostname, sourceURL: $0.sourceURL, version: $0.version) }
-                let imported = try await self.importIPA(
-                    from: stagedFileURL, moveStagedFile: true, showImportCard: false, sourceMetadata: metadata
-                )
+                let imported = try await self.indexBackgroundIPA(transfer, context: context)
                 self.syncLiveActivity(completedDownloadName: context?.name ?? imported.displayName)
                 SignaHaptics.downloadCompleted()
             } catch {
@@ -368,6 +379,36 @@ public final class SignaAppViewModel {
             guard let store = self?.stateStore else { completion(); return }
             store.flush(completion: completion)
         }
+    }
+
+    private func indexBackgroundIPA(
+        _ transfer: PendingIPADownload, context: SourceDownloadContext?
+    ) async throws -> ImportedAppItem {
+        guard let stateStore else { throw CocoaError(.fileWriteNoPermission) }
+        let storage = try ManagedIPAStorage(store: stateStore)
+        if let existing = apps.first(where: { $0.id == transfer.id }) {
+            // The snapshot may have committed immediately before termination.
+            guard !existing.isSigned, existing.ipaURL == storage.documents.appendingPathComponent(transfer.relativePath),
+                  !FileManager.default.fileExists(atPath: transfer.stagedURL.path) else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            stateStore.acknowledgeWhenSaved(transfer)
+            persistState()
+            return existing
+        }
+        let item: ImportedAppItem
+        do {
+            item = try await transfer.prepareForLibrary(in: storage, context: context)
+        } catch let error as IPAInspectorError where error != .unreadableArchive {
+            // Only a conclusively invalid private staging file can be discarded.
+            // Storage, protection and transient I/O errors remain retryable.
+            if !transfer.preparedForPublication { transfer.discard() }
+            throw error
+        }
+        stateStore.acknowledgeWhenSaved(transfer)
+        apps.insert(item, at: 0)
+        refreshStorageUsage()
+        return item
     }
 
     private func failSourceDownload(_ context: SourceDownloadContext?, error: Error) {
@@ -1390,7 +1431,7 @@ public final class SignaAppViewModel {
             return
         }
         apps.remove(at: idx)
-        stateStore?.deleteIcon(for: id)
+        stateStore?.removeAppArtifacts(for: id)
         refreshStorageUsage()
     }
 
@@ -1440,9 +1481,7 @@ public final class SignaAppViewModel {
                 }
             }
         }
-        if activeDownloads.isEmpty {
-            BackgroundIPADownloadManager.shared.clearStagingIfIdle()
-        }
+        // Downloads contains durable hand-offs, not disposable cache data.
         URLCache.shared.removeAllCachedResponses()
         #if canImport(UIKit)
         Task { @MainActor [weak self] in

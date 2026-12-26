@@ -1,0 +1,336 @@
+import Foundation
+import SignaCore
+import SignaEngine
+import XCTest
+
+extension SignaAppTests {
+    private struct DownloadFixture {
+        let root: URL
+        let source: SubscribedSource
+        let context: SourceDownloadContext
+        let request = URL(string: "https://cdn.example/file.ipa?test-only=private-link")!
+        var store: SignaStateStore {
+            SignaStateStore(
+                baseDirectory: root.appendingPathComponent("Support"),
+                documentsDirectory: root.appendingPathComponent("Documents")
+            )
+        }
+        var staging: URL { store.baseDirectory.appendingPathComponent("Downloads") }
+
+        @MainActor
+        func launch() -> (SignaAppViewModel, BackgroundIPADownloadManager) {
+            let model = SignaAppViewModel(
+                signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore(), stateStore: store
+            )
+            let manager = BackgroundIPADownloadManager(stagingRoot: staging)
+            model.wireBackgroundDownloadCallbacks(manager)
+            return (model, manager)
+        }
+
+        func makeIPA(at file: URL) throws {
+            let archive = root.appendingPathComponent("fixture")
+            let app = archive.appendingPathComponent("Payload/Demo.app")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": context.bundleIdentifier, "CFBundleShortVersionString": "1.0"]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+                .write(to: app.appendingPathComponent("Info.plist"))
+            try FastIPAArchive.archive(directory: archive, to: file)
+        }
+
+        func staged() throws -> PendingIPADownload {
+            let ticket = PendingIPADownload(in: staging, context: context, request: request)
+            try ticket.save()
+            try makeIPA(at: ticket.stagedURL)
+            return ticket
+        }
+    }
+
+    @MainActor
+    private func downloadFixture() throws -> DownloadFixture {
+        let source = try subscription("private-feed")
+        let context = SourceDownloadContext(entry: try XCTUnwrap(source.feed?.apps.first), version: "1")
+        let fixture = DownloadFixture(root: try temporaryDirectory(), source: source, context: context)
+        try FileManager.default.createDirectory(at: fixture.staging, withIntermediateDirectories: true)
+        let (model, _) = fixture.launch()
+        model.sources = [source]
+        model.flushPersistence()
+        return fixture
+    }
+
+    @MainActor
+    func testPrivateDownloadRestoresFromTicketEvenWhenFeedChanged() async throws {
+        let fixture = try downloadFixture()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        let (_, original) = fixture.launch()
+        try original.register(task, context: fixture.context)
+        let ticket = try XCTUnwrap(PendingIPADownload.registered(in: fixture.staging, for: task))
+        let encoded = try String(contentsOf: ticket.ticketURL, encoding: .utf8)
+        for text in [encoded, try XCTUnwrap(task.taskDescription)] {
+            XCTAssertFalse(text.contains("private-feed"))
+            XCTAssertFalse(text.contains("private-link"))
+            XCTAssertFalse(text.contains("https:"))
+        }
+        let wrong = session.downloadTask(with: URL(string: "https://cdn.example/other.ipa")!)
+        wrong.taskDescription = task.taskDescription
+        XCTAssertThrowsError(try PendingIPADownload.registered(in: fixture.staging, for: wrong))
+
+        let (model, manager) = fixture.launch()
+        var source = fixture.source
+        source.feed = nil
+        model.sources = [try subscription("another-channel"), source]
+        model.flushPersistence()
+        await manager.reconnect { [task] }.value
+        XCTAssertEqual(model.activeDownloads.keys.first, fixture.context.key)
+        XCTAssertEqual(model.activeDownloads.count, 1)
+        XCTAssertEqual(task.state, .suspended)
+        XCTAssertNil(ticket.origin?.resolve(in: [try subscription("another-channel")]))
+        manager.cancelDownload(key: fixture.context.key)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ticket.ticketURL.path))
+    }
+
+    @MainActor
+    func testProcessExitAfterSystemFileMoveRecoversOnceBeforeFinishingEvents() async throws {
+        let fixture = try downloadFixture()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        let (_, oldManager) = fixture.launch()
+        try oldManager.register(task, context: fixture.context)
+        let ticket = try XCTUnwrap(PendingIPADownload.registered(in: fixture.staging, for: task))
+        let incoming = fixture.root.appendingPathComponent("system-file")
+        try fixture.makeIPA(at: incoming)
+        oldManager.urlSession(session, downloadTask: task, didFinishDownloadingTo: incoming)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ticket.stagedURL.path))
+
+        // New manager; the old process never received didCompleteWithError.
+        let (model, manager) = fixture.launch()
+        let finished = expectation(description: "persisted recovery before background completion")
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) {
+            let restored = try? fixture.store.load(keychainStore: InMemoryKeychainStore())
+            XCTAssertEqual(restored?.apps.map(\.id), [ticket.id])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: ticket.ticketURL.path))
+            finished.fulfill()
+        }
+        await manager.reconnect {
+            manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+            return []
+        }.value
+        await fulfillment(of: [finished], timeout: 3)
+        let app = try XCTUnwrap(model.apps.first)
+        XCTAssertEqual(app.sourceURL, fixture.source.feedURL)
+        XCTAssertEqual(app.sourceVersion, "1")
+        XCTAssertEqual(app.version, "1.0")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ticket.stagedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: app.ipaURL.path))
+        await manager.reconnect { [] }.value
+        XCTAssertEqual(model.apps.map(\.id), [ticket.id])
+    }
+
+    @MainActor
+    func testRecoverAfterLibraryRenameAndAfterSnapshotCommitIsIdempotent() async throws {
+        let fixture = try downloadFixture()
+        let staged = try fixture.staged()
+        let copy = try await staged.prepareForLibrary(in: ManagedIPAStorage(store: fixture.store), context: fixture.context)
+        let journal = try Data(contentsOf: staged.ticketURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.stagedURL.path))
+        XCTAssertTrue(try XCTUnwrap(fixture.store.load(keychainStore: InMemoryKeychainStore())).apps.isEmpty)
+        for alreadyCommitted in [false, true] {
+            if alreadyCommitted { try journal.write(to: staged.ticketURL) }
+            let (model, manager) = fixture.launch()
+            XCTAssertEqual(model.apps.count, alreadyCommitted ? 1 : 0)
+            await manager.reconnect { [] }.value
+            model.flushPersistence()
+            XCTAssertEqual(model.apps, [copy])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: staged.ticketURL.path))
+            let restored = try XCTUnwrap(fixture.store.load(keychainStore: InMemoryKeychainStore()))
+            XCTAssertEqual(restored.apps, [copy])
+        }
+    }
+
+    @MainActor
+    func testFailedSnapshotWritePreservesPublishedTicketAndRetryOnRelaunch() async throws {
+        let fixture = try downloadFixture()
+        let staged = try fixture.staged()
+        let (first, manager) = fixture.launch()
+        let snapshot = fixture.store.baseDirectory.appendingPathComponent("state-v1.json")
+        let original = try Data(contentsOf: snapshot)
+        try FileManager.default.removeItem(at: snapshot)
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: false)
+        await manager.reconnect { [] }.value
+        first.flushPersistence()
+        XCTAssertEqual(first.apps.map(\.id), [staged.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.ticketURL.path))
+        try FileManager.default.removeItem(at: snapshot)
+        try original.write(to: snapshot)
+        let (retry, next) = fixture.launch()
+        await next.reconnect { [] }.value
+        retry.flushPersistence()
+        XCTAssertEqual(retry.apps, first.apps)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.ticketURL.path))
+    }
+
+    @MainActor
+    func testUnreadableStateAndLiveSystemTasksProtectUnclaimedDownloads() async throws {
+        let fixture = try downloadFixture()
+        let ticket = try fixture.staged()
+        let snapshot = fixture.store.baseDirectory.appendingPathComponent("state-v1.json")
+        let original = try Data(contentsOf: snapshot)
+        try Data([1, 2]).write(to: snapshot)
+        let (model, paused) = fixture.launch()
+        await paused.reconnect { [] }.value
+        model.flushPersistence()
+        XCTAssertEqual(try Data(contentsOf: snapshot), Data([1, 2]))
+        XCTAssertTrue(model.apps.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ticket.stagedURL.path))
+        try original.write(to: snapshot)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        task.taskDescription = ticket.taskDescription
+        let (restored, manager) = fixture.launch()
+        await manager.reconnect { [task] }.value
+        XCTAssertTrue(restored.apps.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ticket.stagedURL.path))
+        let finished = expectation(description: "late terminal callback after reattach")
+        manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) { finished.fulfill() }
+        manager.urlSession(session, task: task, didCompleteWithError: nil)
+        manager.urlSessionDidFinishEvents(forBackgroundURLSession: session)
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertEqual(restored.apps.map(\.id), [ticket.id])
+        XCTAssertTrue(restored.activeDownloads.isEmpty)
+    }
+
+    @MainActor
+    func testMissingSubscriptionAndLegacyStagingDoNotGuessOrigin() async throws {
+        let fixture = try downloadFixture()
+        let ticket = try fixture.staged()
+        let legacy = PendingIPADownload(in: fixture.staging)
+        try fixture.makeIPA(at: legacy.stagedURL)
+        let (model, manager) = fixture.launch()
+        model.sources = [try subscription("different-feed")]
+        await manager.reconnect { [] }.value
+        model.flushPersistence()
+        XCTAssertEqual(Set(model.apps.map(\.id)), [ticket.id, legacy.id])
+        XCTAssertTrue(model.apps.allSatisfy { $0.sourceURL == nil && $0.sourceVersion == nil })
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+    }
+
+    @MainActor
+    func testLateTerminalCallbackCannotDiscardFileClaimedByLaunchRecovery() async throws {
+        let fixture = try downloadFixture()
+        let ticket = try fixture.staged()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: fixture.request)
+        task.taskDescription = ticket.taskDescription
+        let (model, manager) = fixture.launch()
+        let resume = try XCTUnwrap(manager.onRecover)
+        manager.onRecover = { [weak manager] pending in
+            manager?.urlSession(session, task: task, didCompleteWithError: nil)
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ticket.stagedURL.path))
+            await resume(pending)
+        }
+        await manager.reconnect { [] }.value
+        model.flushPersistence()
+        XCTAssertNil(model.lastBannerError)
+        XCTAssertEqual(model.apps.map(\.id), [ticket.id])
+        XCTAssertTrue(model.activeDownloads.isEmpty)
+        manager.urlSession(session, task: task, didCompleteWithError: nil)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertNil(model.lastBannerError)
+        XCTAssertEqual(model.apps.map(\.id), [ticket.id])
+    }
+
+    @MainActor
+    func testCancelledStagedDownloadAndFailedRetryCannotReappearAtRelaunch() async throws {
+        let fixture = try downloadFixture()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (model, manager) = fixture.launch()
+        for cancelled in [true, false] {
+            let task = session.downloadTask(with: fixture.request)
+            try manager.register(task, context: fixture.context)
+            let input = fixture.root.appendingPathComponent("incoming")
+            try fixture.makeIPA(at: input)
+            manager.urlSession(session, downloadTask: task, didFinishDownloadingTo: input)
+            if cancelled { manager.cancelDownload(key: fixture.context.key) }
+            manager.urlSession(session, task: task, didCompleteWithError: cancelled ? nil : URLError(.networkConnectionLost))
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.staging.path).isEmpty)
+            XCTAssertEqual(model.downloadErrors.isEmpty, cancelled)
+        }
+        let (reloaded, restored) = fixture.launch()
+        await restored.reconnect { [] }.value
+        XCTAssertTrue(reloaded.apps.isEmpty)
+        XCTAssertTrue(model.apps.isEmpty)
+    }
+
+    @MainActor
+    func testDeletingRecoveredEntryBeforeDeferredSnapshotDoesNotResurrectIt() async throws {
+        let fixture = try downloadFixture()
+        let ticket = try fixture.staged()
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [] }.value
+        XCTAssertEqual(model.apps.map(\.id), [ticket.id])
+        model.removeApp(id: ticket.id)
+        model.flushPersistence()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ticket.ticketURL.path))
+        let (reloaded, restored) = fixture.launch()
+        await restored.reconnect { [] }.value
+        XCTAssertTrue(reloaded.apps.isEmpty)
+    }
+
+    @MainActor
+    func testMalformedTicketsAndLinkedFoldersArePreservedWithoutImportingOrWritingThrough() async throws {
+        let fixture = try downloadFixture()
+        let damaged = try fixture.staged()
+        let valid = try fixture.staged()
+        let fm = FileManager.default
+        try Data([1]).write(to: damaged.ticketURL)
+        let linked = try temporaryDirectory()
+        let library = fixture.store.documentsDirectory.appendingPathComponent("Library")
+        try fm.createDirectory(at: library, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: library.appendingPathComponent(valid.id.uuidString), withDestinationURL: linked)
+        let alias = PendingIPADownload(in: fixture.staging)
+        try fm.createSymbolicLink(at: alias.stagedURL, withDestinationURL: valid.stagedURL)
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [] }.value
+        XCTAssertTrue(model.apps.isEmpty)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: linked.path).isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: valid.stagedURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: damaged.stagedURL.path))
+        XCTAssertEqual(try Data(contentsOf: damaged.ticketURL), Data([1]))
+        XCTAssertTrue(fm.fileExists(atPath: alias.stagedURL.path))
+    }
+
+    @MainActor
+    func testCollisionAndReplacedLibraryFileDoNotGetOverwrittenOrIndexed() async throws {
+        let fixture = try downloadFixture()
+        let ticket = try fixture.staged()
+        let storage = try ManagedIPAStorage(store: fixture.store)
+        let destination = storage.documents.appendingPathComponent(ticket.relativePath)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([9]).write(to: destination)
+        let (model, manager) = fixture.launch()
+        await manager.reconnect { [] }.value
+        XCTAssertEqual(try Data(contentsOf: destination), Data([9]))
+        XCTAssertTrue(model.apps.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ticket.stagedURL.path))
+        try FileManager.default.removeItem(at: destination)
+        _ = try await ticket.prepareForLibrary(in: storage, context: fixture.context)
+        let data = try Data(contentsOf: destination)
+        try data.write(to: destination, options: .atomic)
+        await manager.reconnect { [] }.value
+        XCTAssertTrue(model.apps.isEmpty, "A new file at the intended path is not proof of our rename")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ticket.ticketURL.path))
+    }
+}

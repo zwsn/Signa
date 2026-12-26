@@ -14,6 +14,7 @@ final class SignaStateStore: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "org.signa.state-store", qos: .utility)
     private let lock = NSLock()
     private var pendingSnapshot: SaveSnapshot?
+    private var pendingDownloads: [UUID: PendingIPADownload] = [:]
     private var scheduledWorkItem: DispatchWorkItem?
     private static let debounceInterval: TimeInterval = 0.15
 
@@ -255,9 +256,18 @@ final class SignaStateStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    func deleteIcon(for appID: UUID) {
+    // Register before inserting the app. Batched snapshots keep the normal debounce;
+    // a failed write must leave a replayable ticket, not merely finish a callback.
+    func acknowledgeWhenSaved(_ download: PendingIPADownload) {
+        lock.withLock { pendingDownloads[download.id] = download }
+    }
+
+    func removeAppArtifacts(for appID: UUID) {
+        // Called only after successful file removal. Do not resurrect an explicit deletion.
+        let removed = lock.withLock { pendingDownloads.removeValue(forKey: appID) }
         let iconURL = iconsDirectory.appendingPathComponent("\(appID.uuidString).png")
         ioQueue.async {
+            removed?.acknowledge()
             try? FileManager.default.removeItem(at: iconURL)
         }
     }
@@ -265,15 +275,16 @@ final class SignaStateStore: @unchecked Sendable {
     private func drainPendingSnapshot() {
         lock.lock()
         let snapshot = pendingSnapshot
+        let downloads = pendingDownloads
         pendingSnapshot = nil
         scheduledWorkItem = nil
         lock.unlock()
 
         guard let snapshot else { return }
-        writeSnapshot(snapshot)
+        writeSnapshot(snapshot, downloads: downloads)
     }
 
-    private func writeSnapshot(_ snapshot: SaveSnapshot) {
+    private func writeSnapshot(_ snapshot: SaveSnapshot, downloads: [UUID: PendingIPADownload]) {
         let fm = FileManager.default
         try? fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
 
@@ -372,6 +383,14 @@ final class SignaStateStore: @unchecked Sendable {
         do {
             let encoded = try encoder.encode(payload)
             try encoded.write(to: stateFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            if !downloads.isEmpty {
+                for record in appRecords {
+                    guard let transfer = downloads[record.id], !record.isSigned,
+                          record.relativeIPAPath == "Documents/\(transfer.relativePath)" else { continue }
+                    transfer.acknowledge()
+                    _ = lock.withLock { pendingDownloads.removeValue(forKey: record.id) }
+                }
+            }
         } catch {
             Self.logger.error("Could not save app state; preserving the previous snapshot.")
         }
