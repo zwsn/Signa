@@ -51,11 +51,6 @@ public enum LocalOTAInstallError: LocalizedError, Equatable {
     }
 }
 
-public enum AddSourceOutcome: Equatable, Sendable {
-    case duplicate(existingID: String)
-    case started(pendingID: UUID)
-}
-
 public enum IPAImportFailure: Equatable, Sendable {
     case invalidIPA
     case downloadFailed
@@ -530,64 +525,6 @@ public final class SignaAppViewModel {
         return identity.profiles.first
     }
 
-    public var sourceConflicts: [String: [SourceAppCandidate]] {
-        let parsedFeeds = sources.compactMap(\.feed)
-        return SourceConflictDetector.findConflicts(in: parsedFeeds)
-    }
-
-    public var searchableSourceApps: [SourceAppEntry] {
-        let allApps = sources.compactMap(\.feed).flatMap(\.apps)
-        let query = sourceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return allApps }
-        return allApps.filter {
-            $0.name.lowercased().contains(query)
-                || $0.bundleIdentifier.lowercased().contains(query)
-                || $0.sourceHostname.lowercased().contains(query)
-        }
-    }
-
-    public var availableUpdates: [(entry: SourceAppEntry, existing: ImportedAppItem)] {
-        guard !apps.isEmpty else { return [] }
-        var seen = Set<UUID>()
-        var results: [(SourceAppEntry, ImportedAppItem)] = []
-        for source in sources {
-            guard let appsInFeed = source.feed?.apps else { continue }
-            for entry in appsInFeed {
-                if case .updateAvailable(let existing) = libraryMatch(for: entry),
-                   seen.insert(existing.id).inserted {
-                    results.append((entry, existing))
-                }
-            }
-        }
-        return results
-    }
-
-    public func libraryMatch(for entry: SourceAppEntry) -> SourceLibraryMatch {
-        let library = apps
-        guard !library.isEmpty else { return .notDownloaded }
-        let bundleID = entry.bundleIdentifier.lowercased()
-        var olderIndex: Int?
-        var manualIndex: Int?
-        for (index, item) in library.enumerated() where !item.isSigned {
-            guard item.bundleIdentifier.lowercased() == bundleID else { continue }
-            guard let origin = item.sourceURL else {
-                // A file or direct URL has no proven feed. It can be opened, not auto-updated.
-                if manualIndex == nil { manualIndex = index }
-                continue
-            }
-            guard origin == entry.sourceURL else { continue }
-            let version = item.sourceVersion ?? item.version
-            if entry.version.compare(version, options: .numeric) != .orderedDescending {
-                return .inLibrary(item)
-            }
-            // A more recent manual downgrade must not hide an already present current copy.
-            if olderIndex == nil { olderIndex = index }
-        }
-        if let olderIndex { return .updateAvailable(existing: library[olderIndex]) }
-        if let manualIndex { return .inLibrary(library[manualIndex]) }
-        return .notDownloaded
-    }
-
     public func preflightAdvice(for app: ImportedAppItem, profile: ProvisioningProfile) -> AppexPreflightAdvice {
         let allProfiles = identities.flatMap(\.profiles)
         return SigningPreflightAdvisor.evaluate(
@@ -600,191 +537,6 @@ public final class SignaAppViewModel {
     public func selectProfile(identityID: String, profileUUID: String) {
         selectedIdentityID = identityID
         selectedProfileUUID = profileUUID
-    }
-
-    public func previewSourceFeed(from rawURL: String) async throws -> ParsedSourceFeed {
-        let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
-        let data = try await fetchSourceData(from: url)
-        return try UniversalSourceParser.parse(data: data, sourceURL: url)
-    }
-
-    private func fetchSourceData(from url: URL) async throws -> Data {
-        let delegate = SignaHTTPSOnlyRedirectDelegate()
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 15
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
-            if let blocked = delegate.blockedInsecureRedirectURL {
-                throw SourceParserError.insecureSchemeBlocked(blocked)
-            }
-            throw error
-        }
-        if let blocked = delegate.blockedInsecureRedirectURL {
-            throw SourceParserError.insecureSchemeBlocked(blocked)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw SignaNetworkError.httpStatus(0)
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw SignaNetworkError.httpStatus(http.statusCode)
-        }
-        if let finalURL = response.url, finalURL.scheme?.lowercased() != "https" {
-            throw SourceParserError.insecureSchemeBlocked(finalURL.absoluteString)
-        }
-        return data
-    }
-
-    /// Direct Add Source (no preview step): validates HTTPS synchronously, adds a compact pending row,
-    /// and resolves into either a subscribed source card or an inline single-row retry icon.
-    @discardableResult
-    public func addSource(rawURL: String) throws -> AddSourceOutcome {
-        let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
-        if let existing = sources.first(where: { $0.feedURL == url }) {
-            return .duplicate(existingID: existing.id)
-        }
-        if let pending = pendingSourceAdds.first(where: { $0.feedURL == url }) {
-            if case .failed = pending.status {
-                retryPendingSourceAdd(id: pending.id)
-            }
-            return .started(pendingID: pending.id)
-        }
-        let host = url.host ?? url.absoluteString
-        let pending = PendingSourceAdd(feedURL: url, hostname: host, status: .adding)
-        pendingSourceAdds.insert(pending, at: 0)
-        Task { await performPendingSourceAdd(id: pending.id, url: url) }
-        return .started(pendingID: pending.id)
-    }
-
-    public func retryPendingSourceAdd(id: UUID) {
-        guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }),
-              case .failed = pendingSourceAdds[idx].status else { return }
-        let url = pendingSourceAdds[idx].feedURL
-        pendingSourceAdds[idx].status = .adding
-        Task { await performPendingSourceAdd(id: id, url: url) }
-    }
-
-    public func removePendingSourceAdd(id: UUID) {
-        pendingSourceAdds.removeAll { $0.id == id }
-    }
-
-    private func performPendingSourceAdd(id: UUID, url: URL) async {
-        guard pendingSourceAdds.contains(where: { $0.id == id }) else { return }
-        do {
-            let data = try await fetchSourceData(from: url)
-            try finishPendingSourceAdd(id: id, data: data)
-        } catch {
-            guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
-            pendingSourceAdds[idx].status = .failed(error.localizedDescription)
-        }
-    }
-
-    func finishPendingSourceAdd(id: UUID, data: Data) throws {
-        // A removed request must not consume a later add of the same URL.
-        guard let index = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
-        let feed = try UniversalSourceParser.parse(data: data, sourceURL: pendingSourceAdds[index].feedURL)
-        pendingSourceAdds.remove(at: index)
-        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
-        sources.insert(
-            SubscribedSource(
-                feedURL: feed.sourceURL,
-                hostname: feed.sourceHostname,
-                name: feed.name,
-                subtitle: feed.subtitle,
-                lastRefreshedAt: Date(),
-                lastError: nil,
-                feed: feed
-            ),
-            at: 0
-        )
-    }
-
-    public func subscribe(to feed: ParsedSourceFeed) {
-        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
-        sources.append(
-            SubscribedSource(
-                feedURL: feed.sourceURL,
-                hostname: feed.sourceHostname,
-                name: feed.name,
-                subtitle: feed.subtitle,
-                lastRefreshedAt: Date(),
-                lastError: nil,
-                feed: feed
-            )
-        )
-    }
-
-    public func removeSource(id: String) {
-        sources.removeAll { $0.id == id }
-    }
-
-    private static func isOfflineNetworkError(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
-            return true
-        default:
-            return false
-        }
-    }
-
-    public func refreshSource(id: String, silentOfflineFailure: Bool = false) async {
-        guard !Task.isCancelled, let index = sources.firstIndex(where: { $0.id == id }),
-              refreshingSourceIDs.insert(id).inserted else { return }
-        defer { refreshingSourceIDs.remove(id) }
-        let previousRefresh = sources[index].lastRefreshedAt
-        do {
-            let feed = try await previewSourceFeed(from: id)
-            finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .success(feed))
-        } catch {
-            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
-            if silentOfflineFailure, Self.isOfflineNetworkError(error) { return }
-            finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .failure(error))
-        }
-    }
-
-    func finishSourceRefresh(id: String, previousRefresh: Date?, result: Result<ParsedSourceFeed, Error>) {
-        // A subscription removed and re-added at the same URL has its own snapshot.
-        guard !Task.isCancelled,
-              let index = sources.firstIndex(where: { $0.id == id && $0.lastRefreshedAt == previousRefresh })
-        else { return }
-        var source = sources[index]
-        switch result {
-        case .success(let feed):
-            source.name = feed.name
-            source.subtitle = feed.subtitle
-            source.feed = feed
-            source.lastRefreshedAt = Date()
-            source.lastError = nil
-        case .failure(let error):
-            source.lastError = error.localizedDescription
-        }
-        // Commit once so observers and persistence never see a partially refreshed feed.
-        sources[index] = source
-    }
-
-    public func refreshAllSources(silentOfflineFailure: Bool = false) async {
-        let ids = sources.map(\.id)
-        guard !ids.isEmpty else { return }
-        let maxConcurrent = 4
-        await withTaskGroup(of: Void.self) { group in
-            var nextIndex = 0
-            while nextIndex < min(maxConcurrent, ids.count) {
-                let id = ids[nextIndex]
-                nextIndex += 1
-                group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }
-            }
-            while await group.next() != nil, nextIndex < ids.count {
-                let id = ids[nextIndex]
-                nextIndex += 1
-                group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }
-            }
-        }
     }
 
     public func refreshSourcesOnLaunchIfNeeded() async {
@@ -1528,7 +1280,7 @@ public final class SignaAppViewModel {
         try Task.checkCancellation()
         let entryID = UUID()
         let rawFilename = url.lastPathComponent.isEmpty ? "app.ipa" : url.lastPathComponent
-        let sanitizedFilename = sanitizeFilename(rawFilename)
+        let sanitizedFilename = IPATransfer.sanitizeFilename(rawFilename)
         let finalFilename = sanitizedFilename.lowercased().hasSuffix(".ipa")
             ? sanitizedFilename
             : "\(sanitizedFilename).ipa"
@@ -1576,13 +1328,13 @@ public final class SignaAppViewModel {
         }
         do {
             if url.isFileURL {
-                try await Self.transferLocalIPA(from: url, to: destURL, move: moveStagedFile, onProgress: onProgress)
+                try await IPATransfer.transferLocalIPA(from: url, to: destURL, move: moveStagedFile, onProgress: onProgress)
             } else {
                 let verifiedURL = try UniversalSourceParser.validateHTTPSURL(url.absoluteString)
                 if sourceHostname == nil {
                     sourceHostname = verifiedURL.host
                 }
-                try await Self.downloadHTTPSIPAWithProgress(from: verifiedURL, to: destURL, onProgress: onProgress)
+                try await IPATransfer.downloadHTTPSIPAWithProgress(from: verifiedURL, to: destURL, onProgress: onProgress)
             }
 
             try Task.checkCancellation()
@@ -1592,7 +1344,7 @@ public final class SignaAppViewModel {
                 activeIPAImport = current
             }
 
-            let metadata = try await Self.inspectLocalIPA(at: destURL)
+            let metadata = try await IPATransfer.inspectLocalIPA(at: destURL)
             try Task.checkCancellation()
 
             let resolvedVersion = metadata.version.isEmpty ? (sourceMetadata?.version ?? metadata.version) : metadata.version
@@ -1617,105 +1369,6 @@ public final class SignaAppViewModel {
             try? FileManager.default.removeItem(at: entryDir)
             try Task.checkCancellation()
             throw error
-        }
-    }
-
-    // Nonisolated async work runs off the main actor in the importing task itself,
-    // so the existing chunk-level cancellation check observes the caller's flag.
-    private nonisolated static func inspectLocalIPA(at url: URL) async throws -> InspectedIPAMetadata {
-        try Task.checkCancellation()
-        return try IPAInspector.inspect(ipaURL: url)
-    }
-
-    nonisolated static func transferLocalIPA(
-        from sourceURL: URL,
-        to destinationURL: URL,
-        move: Bool,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) async throws {
-        try Task.checkCancellation()
-        let fm = FileManager.default
-        if move {
-            do {
-                try fm.moveItem(at: sourceURL, to: destinationURL)
-                return
-            } catch {
-                try Task.checkCancellation()
-                // Some providers only allow a coordinated copy.
-            }
-        }
-        let didAccess = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                sourceURL.stopAccessingSecurityScopedResource()
-            }
-        }
-        guard fm.createFile(atPath: destinationURL.path, contents: nil) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        var coordinationError: NSError?
-        var copyError: Error?
-        let coordinator = NSFileCoordinator()
-        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { coordinatedURL in
-            do {
-                let expected = (try? fm.attributesOfItem(atPath: coordinatedURL.path)[.size] as? NSNumber)?.int64Value ?? -1
-                let reader = try FileHandle(forReadingFrom: coordinatedURL)
-                defer { try? reader.close() }
-                let writer = try FileHandle(forWritingTo: destinationURL)
-                defer { try? writer.close() }
-
-                let chunkSize = 256 * 1024
-                var totalCopied: Int64 = 0
-                var lastEmitTime = ContinuousClock.now
-                let minInterval: Duration = .milliseconds(70)
-
-                while true {
-                    try Task.checkCancellation()
-                    guard let chunk = try reader.read(upToCount: chunkSize), !chunk.isEmpty else {
-                        break
-                    }
-                    try writer.write(contentsOf: chunk)
-                    totalCopied += Int64(chunk.count)
-                    let now = ContinuousClock.now
-                    if now - lastEmitTime >= minInterval {
-                        lastEmitTime = now
-                        onProgress(totalCopied, expected)
-                    }
-                }
-                try writer.synchronize()
-                onProgress(totalCopied, expected > 0 ? expected : totalCopied)
-            } catch {
-                copyError = error
-            }
-        }
-        if let copyError {
-            throw copyError
-        }
-        if let coordinationError {
-            throw coordinationError
-        }
-    }
-
-    private nonisolated static func downloadHTTPSIPAWithProgress(
-        from url: URL,
-        to destinationURL: URL,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) async throws {
-        let delegate = StreamingIPADownloadDelegate(destinationURL: destinationURL, onProgress: onProgress)
-        let config = URLSessionConfiguration.ephemeral
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 180
-        let task = session.downloadTask(with: request)
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                delegate.start(task: task, continuation: continuation)
-            }
-        } onCancel: {
-            delegate.cancel()
         }
     }
 
@@ -1791,12 +1444,6 @@ public final class SignaAppViewModel {
         #else
         refreshStorageUsage()
         #endif
-    }
-
-    private func sanitizeFilename(_ raw: String) -> String {
-        let cleaned = raw.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
-        let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return trimmed.isEmpty ? "app.ipa" : trimmed
     }
 
     /// Synthetic V2 fixtures for Xcode Previews and UI development (never shipped as built-in feeds).
@@ -2011,148 +1658,6 @@ private extension CertificateIdentity {
         } else {
             profiles.append(profile)
         }
-    }
-}
-
-private final class StreamingIPADownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destinationURL: URL
-    private let onProgress: @Sendable (Int64, Int64) -> Void
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Error>?
-    private var task: URLSessionDownloadTask?
-    private var blockedURL: String?
-    private var finished = false
-    private var moveError: Error?
-    private var lastEmit = ContinuousClock.now
-
-    init(destinationURL: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
-        self.destinationURL = destinationURL
-        self.onProgress = onProgress
-    }
-
-    func start(task: URLSessionDownloadTask, continuation: CheckedContinuation<Void, Error>) {
-        // Publish the continuation before cancellation can reach the URLSession task.
-        lock.lock()
-        self.task = task
-        self.continuation = continuation
-        lock.unlock()
-        if Task.isCancelled {
-            task.cancel()
-        } else {
-            task.resume()
-        }
-    }
-
-    func cancel() {
-        lock.lock()
-        let activeTask = task
-        lock.unlock()
-        activeTask?.cancel()
-    }
-
-    private func resumeOnce(with result: Result<Void, Error>) {
-        lock.lock()
-        guard !finished, let cont = continuation else {
-            lock.unlock()
-            return
-        }
-        finished = true
-        continuation = nil
-        task = nil
-        lock.unlock()
-        cont.resume(with: result)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        guard request.url?.scheme?.lowercased() == "https" else {
-            lock.lock()
-            blockedURL = request.url?.absoluteString ?? "http"
-            lock.unlock()
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let now = ContinuousClock.now
-        lock.lock()
-        let shouldEmit = (now - lastEmit >= .milliseconds(70))
-            || (totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite)
-        if shouldEmit {
-            lastEmit = now
-        }
-        lock.unlock()
-        if shouldEmit {
-            onProgress(totalBytesWritten, totalBytesExpectedToWrite)
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            lock.lock()
-            moveError = SignaNetworkError.httpStatus(http.statusCode)
-            lock.unlock()
-            return
-        }
-        if let finalURL = downloadTask.response?.url, finalURL.scheme?.lowercased() != "https" {
-            lock.lock()
-            moveError = SourceParserError.insecureSchemeBlocked(finalURL.absoluteString)
-            lock.unlock()
-            return
-        }
-        do {
-            if FileManager.default.fileExists(atPath: destinationURL.path) {
-                try FileManager.default.removeItem(at: destinationURL)
-            }
-            try FileManager.default.moveItem(at: location, to: destinationURL)
-        } catch {
-            lock.lock()
-            moveError = error
-            lock.unlock()
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        let blocked = blockedURL
-        let fileErr = moveError
-        lock.unlock()
-
-        if let blocked {
-            resumeOnce(with: .failure(SourceParserError.insecureSchemeBlocked(blocked)))
-            return
-        }
-        if let fileErr {
-            resumeOnce(with: .failure(fileErr))
-            return
-        }
-        if let error {
-            let nsErr = error as NSError
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                resumeOnce(with: .failure(CancellationError()))
-            } else {
-                resumeOnce(with: .failure(error))
-            }
-            return
-        }
-        resumeOnce(with: .success(()))
     }
 }
 

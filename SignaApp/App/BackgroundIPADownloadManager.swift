@@ -1,35 +1,6 @@
 import Foundation
 import SignaCore
 
-/// Shared HTTPS-only redirect guard enforcing zero plaintext HTTP downgrade across feeds, images, and IPA downloads.
-final class SignaHTTPSOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _blockedURL: String?
-
-    var blockedInsecureRedirectURL: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _blockedURL
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        guard request.url?.scheme?.lowercased() == "https" else {
-            lock.lock()
-            _blockedURL = request.url?.absoluteString ?? "http"
-            lock.unlock()
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-}
-
 /// Preserve the original lightweight task description across upgrades. Only the in-process
 /// key includes the feed endpoint; a private feed URL never goes into taskDescription.
 struct SourceDownloadContext: Sendable {

@@ -1,0 +1,281 @@
+import Foundation
+import SignaCore
+
+public enum AddSourceOutcome: Equatable, Sendable {
+    case duplicate(existingID: String)
+    case started(pendingID: UUID)
+}
+
+extension SignaAppViewModel {
+    public var sourceConflicts: [String: [SourceAppCandidate]] {
+        let parsedFeeds = sources.compactMap(\.feed)
+        return SourceConflictDetector.findConflicts(in: parsedFeeds)
+    }
+
+    public var searchableSourceApps: [SourceAppEntry] {
+        let allApps = sources.compactMap(\.feed).flatMap(\.apps)
+        let query = sourceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return allApps }
+        return allApps.filter {
+            $0.name.lowercased().contains(query)
+                || $0.bundleIdentifier.lowercased().contains(query)
+                || $0.sourceHostname.lowercased().contains(query)
+        }
+    }
+
+    public var availableUpdates: [(entry: SourceAppEntry, existing: ImportedAppItem)] {
+        guard !apps.isEmpty else { return [] }
+        var seen = Set<UUID>()
+        var results: [(SourceAppEntry, ImportedAppItem)] = []
+        for source in sources {
+            guard let appsInFeed = source.feed?.apps else { continue }
+            for entry in appsInFeed {
+                if case .updateAvailable(let existing) = libraryMatch(for: entry),
+                   seen.insert(existing.id).inserted {
+                    results.append((entry, existing))
+                }
+            }
+        }
+        return results
+    }
+
+    public func libraryMatch(for entry: SourceAppEntry) -> SourceLibraryMatch {
+        let library = apps
+        guard !library.isEmpty else { return .notDownloaded }
+        let bundleID = entry.bundleIdentifier.lowercased()
+        var olderIndex: Int?
+        var manualIndex: Int?
+        for (index, item) in library.enumerated() where !item.isSigned {
+            guard item.bundleIdentifier.lowercased() == bundleID else { continue }
+            guard let origin = item.sourceURL else {
+                // A file or direct URL has no proven feed. It can be opened, not auto-updated.
+                if manualIndex == nil { manualIndex = index }
+                continue
+            }
+            guard origin == entry.sourceURL else { continue }
+            let version = item.sourceVersion ?? item.version
+            if entry.version.compare(version, options: .numeric) != .orderedDescending {
+                return .inLibrary(item)
+            }
+            // A more recent manual downgrade must not hide an already present current copy.
+            if olderIndex == nil { olderIndex = index }
+        }
+        if let olderIndex { return .updateAvailable(existing: library[olderIndex]) }
+        if let manualIndex { return .inLibrary(library[manualIndex]) }
+        return .notDownloaded
+    }
+
+    public func previewSourceFeed(from rawURL: String) async throws -> ParsedSourceFeed {
+        let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
+        let data = try await fetchSourceData(from: url)
+        return try UniversalSourceParser.parse(data: data, sourceURL: url)
+    }
+
+    private func fetchSourceData(from url: URL) async throws -> Data {
+        let delegate = SignaHTTPSOnlyRedirectDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            if let blocked = delegate.blockedInsecureRedirectURL {
+                throw SourceParserError.insecureSchemeBlocked(blocked)
+            }
+            throw error
+        }
+        if let blocked = delegate.blockedInsecureRedirectURL {
+            throw SourceParserError.insecureSchemeBlocked(blocked)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw SignaNetworkError.httpStatus(0)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw SignaNetworkError.httpStatus(http.statusCode)
+        }
+        if let finalURL = response.url, finalURL.scheme?.lowercased() != "https" {
+            throw SourceParserError.insecureSchemeBlocked(finalURL.absoluteString)
+        }
+        return data
+    }
+
+    /// Direct Add Source (no preview step): validates HTTPS synchronously, adds a compact pending row,
+    /// and resolves into either a subscribed source card or an inline single-row retry icon.
+    @discardableResult
+    public func addSource(rawURL: String) throws -> AddSourceOutcome {
+        let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
+        if let existing = sources.first(where: { $0.feedURL == url }) {
+            return .duplicate(existingID: existing.id)
+        }
+        if let pending = pendingSourceAdds.first(where: { $0.feedURL == url }) {
+            if case .failed = pending.status {
+                retryPendingSourceAdd(id: pending.id)
+            }
+            return .started(pendingID: pending.id)
+        }
+        let host = url.host ?? url.absoluteString
+        let pending = PendingSourceAdd(feedURL: url, hostname: host, status: .adding)
+        pendingSourceAdds.insert(pending, at: 0)
+        Task { await performPendingSourceAdd(id: pending.id, url: url) }
+        return .started(pendingID: pending.id)
+    }
+
+    public func retryPendingSourceAdd(id: UUID) {
+        guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }),
+              case .failed = pendingSourceAdds[idx].status else { return }
+        let url = pendingSourceAdds[idx].feedURL
+        pendingSourceAdds[idx].status = .adding
+        Task { await performPendingSourceAdd(id: id, url: url) }
+    }
+
+    public func removePendingSourceAdd(id: UUID) {
+        pendingSourceAdds.removeAll { $0.id == id }
+    }
+
+    private func performPendingSourceAdd(id: UUID, url: URL) async {
+        guard pendingSourceAdds.contains(where: { $0.id == id }) else { return }
+        do {
+            let data = try await fetchSourceData(from: url)
+            try finishPendingSourceAdd(id: id, data: data)
+        } catch {
+            guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
+            pendingSourceAdds[idx].status = .failed(error.localizedDescription)
+        }
+    }
+
+    func finishPendingSourceAdd(id: UUID, data: Data) throws {
+        // A removed request must not consume a later add of the same URL.
+        guard let index = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
+        let feed = try UniversalSourceParser.parse(data: data, sourceURL: pendingSourceAdds[index].feedURL)
+        pendingSourceAdds.remove(at: index)
+        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
+        sources.insert(
+            SubscribedSource(
+                feedURL: feed.sourceURL,
+                hostname: feed.sourceHostname,
+                name: feed.name,
+                subtitle: feed.subtitle,
+                lastRefreshedAt: Date(),
+                lastError: nil,
+                feed: feed
+            ),
+            at: 0
+        )
+    }
+
+    public func subscribe(to feed: ParsedSourceFeed) {
+        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
+        sources.append(
+            SubscribedSource(
+                feedURL: feed.sourceURL,
+                hostname: feed.sourceHostname,
+                name: feed.name,
+                subtitle: feed.subtitle,
+                lastRefreshedAt: Date(),
+                lastError: nil,
+                feed: feed
+            )
+        )
+    }
+
+    public func removeSource(id: String) {
+        sources.removeAll { $0.id == id }
+    }
+
+    private static func isOfflineNetworkError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public func refreshSource(id: String, silentOfflineFailure: Bool = false) async {
+        guard !Task.isCancelled, let index = sources.firstIndex(where: { $0.id == id }),
+              refreshingSourceIDs.insert(id).inserted else { return }
+        defer { refreshingSourceIDs.remove(id) }
+        let previousRefresh = sources[index].lastRefreshedAt
+        do {
+            let feed = try await previewSourceFeed(from: id)
+            finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .success(feed))
+        } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if silentOfflineFailure, Self.isOfflineNetworkError(error) { return }
+            finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .failure(error))
+        }
+    }
+
+    func finishSourceRefresh(id: String, previousRefresh: Date?, result: Result<ParsedSourceFeed, Error>) {
+        // A subscription removed and re-added at the same URL has its own snapshot.
+        guard !Task.isCancelled,
+              let index = sources.firstIndex(where: { $0.id == id && $0.lastRefreshedAt == previousRefresh })
+        else { return }
+        var source = sources[index]
+        switch result {
+        case .success(let feed):
+            source.name = feed.name
+            source.subtitle = feed.subtitle
+            source.feed = feed
+            source.lastRefreshedAt = Date()
+            source.lastError = nil
+        case .failure(let error):
+            source.lastError = error.localizedDescription
+        }
+        // Commit once so observers and persistence never see a partially refreshed feed.
+        sources[index] = source
+    }
+
+    public func refreshAllSources(silentOfflineFailure: Bool = false) async {
+        let ids = sources.map(\.id)
+        guard !ids.isEmpty else { return }
+        let maxConcurrent = 4
+        await withTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrent, ids.count) {
+                let id = ids[nextIndex]
+                nextIndex += 1
+                group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }
+            }
+            while await group.next() != nil, nextIndex < ids.count {
+                let id = ids[nextIndex]
+                nextIndex += 1
+                group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }
+            }
+        }
+    }
+}
+
+/// Single-request HTTPS redirect policy for feed retrieval.
+private final class SignaHTTPSOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _blockedURL: String?
+
+    var blockedInsecureRedirectURL: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _blockedURL
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard request.url?.scheme?.lowercased() == "https" else {
+            lock.lock()
+            _blockedURL = request.url?.absoluteString ?? "http"
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}

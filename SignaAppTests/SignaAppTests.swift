@@ -300,7 +300,7 @@ final class SignaAppTests: XCTestCase {
         let destination = root.appendingPathComponent("output.ipa")
         try Data([1, 2]).write(to: source)
         let task = Task { @MainActor in
-            try await SignaAppViewModel.transferLocalIPA(from: source, to: destination, move: true) { _, _ in }
+            try await IPATransfer.transferLocalIPA(from: source, to: destination, move: true) { _, _ in }
         }
         task.cancel()
         do {
@@ -328,7 +328,7 @@ final class SignaAppTests: XCTestCase {
         try data.write(to: source)
         for move in [false, true] {
             let destination = root.appendingPathComponent(move ? "moved.ipa" : "copied.ipa")
-            try await SignaAppViewModel.transferLocalIPA(from: source, to: destination, move: move) { _, _ in }
+            try await IPATransfer.transferLocalIPA(from: source, to: destination, move: move) { _, _ in }
             XCTAssertEqual(try Data(contentsOf: destination), data)
             XCTAssertEqual(FileManager.default.fileExists(atPath: source.path), !move)
         }

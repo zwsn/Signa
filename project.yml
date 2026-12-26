@@ -141,6 +141,8 @@ targets:
       - path: SignaApp/App/SignaAppViewModel.swift
       - path: SignaApp/App/SignaStateStore.swift
       - path: SignaApp/App/ManagedIPAStorage.swift
+      - path: SignaApp/App/IPATransfer.swift
+      - path: SignaApp/App/SignaSources.swift
       - path: SignaApp/App/BackgroundIPADownloadManager.swift
       - path: SignaApp/App/SignaLiveActivityController.swift
     dependencies:
