@@ -899,15 +899,16 @@ public final class SignaAppViewModel {
         guard ProvisioningProfile.isSafeStorageUUID(profile.uuid) else {
             throw CertificateImportError.unsafeProfileUUID(profile.uuid)
         }
-        if let idx = identities.firstIndex(where: { identity in
-            identity.teamID == profile.primaryTeamID
+        guard let idx = identities.firstIndex(where: { identity in
+            profile.teamIdentifiers.contains(identity.teamID)
                 && profile.matchesCertificate(sha1: identity.sha1Fingerprint, sha256: identity.sha256Fingerprint)
-        }) {
-            let profilesDir = try managedProfilesDirectory(for: identities[idx].sha256Fingerprint)
-            let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
-            try data.write(to: dest, options: .atomic)
-            identities[idx].mergeProfile(profile)
+        }) else {
+            throw CertificateImportError.profileDoesNotMatchCertificate(profileName: profile.name)
         }
+        let profilesDir = try managedProfilesDirectory(for: identities[idx].sha256Fingerprint)
+        let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
+        try data.write(to: dest, options: .atomic)
+        identities[idx].mergeProfile(profile)
         return profile
     }
 

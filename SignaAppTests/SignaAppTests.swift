@@ -185,6 +185,13 @@ final class SignaAppTests: XCTestCase {
             DERParser.encodeOID(CMSUnwrapper.signedDataOID),
             DERParser.encodeExplicitContext(tagNumber: 0, content: envelope)
         ])
+        let emptyModel = SignaAppViewModel(
+            signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore(), stateStore: store
+        )
+        XCTAssertThrowsError(try emptyModel.importProvisioningProfile(data: data)) { error in
+            XCTAssertEqual(error as? CertificateImportError, .profileDoesNotMatchCertificate(profileName: "Updated"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Profiles").path))
         let updated = try model.importProvisioningProfile(data: data)
         XCTAssertEqual(model.identities.first?.profiles.count, identity.profiles.count)
         XCTAssertEqual(model.identities.first?.profiles.first, updated)
