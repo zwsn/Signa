@@ -531,7 +531,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         }
 
         let finalStatusCode = statusCode
-        connection.send(content: Data(responseHeader.utf8), completion: .contentProcessed { [weak self] error in
+        connection.send(content: Data(responseHeader.utf8), completion: .contentProcessed { [weak self, startByte] error in
             guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else {
                 handle.close()
                 return
