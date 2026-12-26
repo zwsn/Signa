@@ -120,7 +120,7 @@ public final class SignaAppViewModel {
         activeIPAImport != nil
     }
     public var isSigningInProgress: Bool {
-        activeSigningTask != nil
+        signingWork != nil
     }
     public var activeSigningJob: SigningJobSnapshot? {
         didSet {
@@ -217,7 +217,12 @@ public final class SignaAppViewModel {
     private var loopbackServer: LoopbackHTTPServer?
     private let liveActivityController = SignaLiveActivityController()
     private let deviceUDIDBox: LockedStringBox
-    private var activeSigningTask: Task<Void, Never>?
+    private struct SigningWork {
+        let task: Task<Void, Never>
+        let materialKey: String
+        var retireMaterial: (() -> Void)?
+    }
+    private var signingWork: SigningWork?
     private var downloadActivityID: UUID?
     private var otaSessionToken: UUID?
     private var otaTimeoutTask: Task<Void, Never>?
@@ -954,9 +959,10 @@ public final class SignaAppViewModel {
         if boundOrderUDID != proposal.boundOrderUDID { boundOrderUDID = proposal.boundOrderUDID }
         isRestoringState = false
 
-        if let signing = activeSigningTask, previous != nil {
-            // A queued signing job may still be about to read the old generation.
-            Task { await signing.value; change.retirePrevious() }
+        if let previous, signingWork?.materialKey == previous.materialKey {
+            // Only the generation named in the running request is still borrowed.
+            // Repeated imports must not retain every intermediate key and profile.
+            signingWork?.retireMaterial = change.retirePrevious
         } else {
             change.retirePrevious()
         }
@@ -1014,7 +1020,7 @@ public final class SignaAppViewModel {
             transportUsed: .localZeroUpload
         )
         let task = Task { await performSigning(request, jobID: jobID) }
-        activeSigningTask = task
+        signingWork = SigningWork(task: task, materialKey: request.identity.materialKey)
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -1023,7 +1029,10 @@ public final class SignaAppViewModel {
     }
 
     private func performSigning(_ request: SigningRequest, jobID: UUID) async {
-        defer { activeSigningTask = nil }
+        defer {
+            signingWork?.retireMaterial?()
+            signingWork = nil
+        }
         let accessedDylibs = request.injectedDylibURLs.filter { $0.startAccessingSecurityScopedResource() }
         defer {
             for url in accessedDylibs {
@@ -1042,7 +1051,7 @@ public final class SignaAppViewModel {
                           current.jobID == jobID || current.jobID == snapshot.jobID,
                           current.phase.rawValue <= snapshot.phase.rawValue,
                           current.phase != snapshot.phase || current.fractionCompleted <= snapshot.fractionCompleted,
-                          self.activeSigningTask?.isCancelled == false else { return }
+                          self.signingWork?.task.isCancelled == false else { return }
                     self.activeSigningJob = snapshot
                 }
             }
@@ -1092,7 +1101,7 @@ public final class SignaAppViewModel {
     }
 
     public func cancelActiveJob() async {
-        guard let task = activeSigningTask, let jobID = activeSigningJob?.jobID else { return }
+        guard let task = signingWork?.task, let jobID = activeSigningJob?.jobID else { return }
         task.cancel()
         await signingEngine.cancel(jobID: jobID)
         // Keep staged files and security scopes alive until native work has actually stopped.

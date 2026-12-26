@@ -161,7 +161,9 @@ extension SignaAppTests {
 
     #if os(macOS) && compiler(>=6.0)
     @MainActor
-    func testImportReplacesOneProfileRetainsAnotherAndRollsBackPasswordFailure() async throws {
+    private func makeImportFixture() throws -> (
+        root: URL, store: SignaStateStore, keys: InMemoryKeychainStore, old: URL, replacement: URL, retained: URL
+    ) {
         guard #available(macOS 15, *) else { throw XCTSkip("PKCS#12 inspection must remain in memory") }
         let root = try temporaryDirectory()
         let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root)
@@ -213,6 +215,12 @@ extension SignaAppTests {
         let old = try profile("profile-a", name: "old")
         let replacement = try profile("profile-a", name: "updated")
         let retained = try profile("profile-b", name: "retained")
+        return (root, store, keys, old, replacement, retained)
+    }
+
+    @MainActor
+    func testImportReplacesOneProfileRetainsAnotherAndRollsBackPasswordFailure() async throws {
+        let (root, store, keys, old, replacement, retained) = try makeImportFixture()
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
         let original = try await model.importCertificateFiles(
             p12URL: root.appendingPathComponent("old.p12"), password: "old", profileURLs: [old, retained]
@@ -263,6 +271,66 @@ extension SignaAppTests {
         XCTAssertEqual(try PKCS12Inspector.inspect(p12Data: bytes, password: "replacement").sha256Fingerprint, updated.id)
         await Task.yield()
         model.flushPersistence()
+    }
+
+    @MainActor
+    func testOnlyTheGenerationInUseBySigningSurvivesRepeatedReplacements() async throws {
+        struct SuspendedEngine: SignaSigningEngineProtocol {
+            let entered: XCTestExpectation
+            func sign(
+                _ request: SigningRequest, onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+            ) async throws -> SigningJobSnapshot {
+                entered.fulfill()
+                try await Task.sleep(for: .seconds(5))
+                throw SigningEngineError.engineUnavailable
+            }
+            func cancel(jobID: UUID) async {}
+        }
+
+        let (root, store, keys, old, replacement, _) = try makeImportFixture()
+        let entered = expectation(description: "Sign has retained its request")
+        let model = SignaAppViewModel(
+            signingEngine: SuspendedEngine(entered: entered), keychainStore: keys, stateStore: store
+        )
+        let original = try await model.importCertificateFiles(
+            p12URL: root.appendingPathComponent("old.p12"), password: "old", profileURLs: [old]
+        )
+        let app = try XCTUnwrap(SignaAppViewModel.preview.apps.first)
+        let request = SigningRequest(
+            app: app, displayName: app.displayName, bundleIdentifier: app.bundleIdentifier,
+            version: app.version, identity: original, profile: try XCTUnwrap(original.profiles.first)
+        )
+        let signing = Task { await model.startSigning(request) }
+        defer { signing.cancel() }
+        await fulfillment(of: [entered], timeout: 2)
+        let middle = try await model.importCertificateFiles(
+            p12URL: root.appendingPathComponent("replacement.p12"), password: "replacement", profileURLs: [replacement]
+        )
+        let current = try await model.importCertificateFiles(
+            p12URL: root.appendingPathComponent("old.p12"), password: "old", profileURLs: [old]
+        )
+
+        func assertPresent(_ identity: CertificateIdentity, _ expected: Bool) throws {
+            for suffix in ["p12", "password"] {
+                let account = "\(identity.materialKey).\(suffix)"
+                XCTAssertEqual(try keys.loadSecret(account: account) != nil, expected)
+            }
+            let folder = store.baseDirectory.appendingPathComponent("Profiles/\(identity.materialKey)")
+            XCTAssertEqual(FileManager.default.fileExists(atPath: folder.path), expected)
+        }
+        XCTAssertTrue(model.isSigningInProgress)
+        try assertPresent(original, true)
+        try assertPresent(middle, false)
+        try assertPresent(current, true)
+        await model.cancelActiveJob()
+        await signing.value
+        try assertPresent(original, false)
+        try assertPresent(current, true)
+        XCTAssertEqual(model.selectedIdentity?.materialKey, current.materialKey)
+        let markers = store.baseDirectory.appendingPathComponent("CertificateChanges")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markers.path))
+        model.flushPersistence()
+        XCTAssertEqual(try store.load(keychainStore: keys)?.identities.map(\.materialKey), [current.materialKey])
     }
     #endif
 }
