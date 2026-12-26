@@ -131,3 +131,25 @@ targets:
         INFOPLIST_FILE: SignaLiveActivity/Info.plist
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
+  # Hostless business-logic tests: no iOS launch, real credentials or live services.
+  SignaAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: SignaAppTests
+      - path: SignaApp/App/SignaAppViewModel.swift
+      - path: SignaApp/App/SignaStateStore.swift
+      - path: SignaApp/App/BackgroundIPADownloadManager.swift
+      - path: SignaApp/App/SignaLiveActivityController.swift
+    dependencies:
+      - package: SignaCore
+      - package: SignaEngine
+      - package: SignaInstall
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+    scheme:
+      testTargets:
+        - SignaAppTests

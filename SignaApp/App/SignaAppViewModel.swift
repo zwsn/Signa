@@ -279,8 +279,8 @@ public final class SignaAppViewModel {
         if shouldPersist {
             seedOfficialSourceIfNeeded()
             wireBackgroundDownloadCallbacks()
+            refreshStorageUsage()
         }
-        refreshStorageUsage()
     }
 
     public static func isCurrentAppBundleIdentifier(_ bundleIdentifier: String) -> Bool {
