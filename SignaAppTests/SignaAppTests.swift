@@ -46,6 +46,35 @@ final class SignaAppTests: XCTestCase {
         XCTAssertEqual(restored.apps.first?.ipaURL, url)
     }
 
+    func testMixedStorageRootsKeepPrivateIconsAcrossRepeatedSavesAndMigration() throws {
+        let root = try temporaryDirectory()
+        let docs = root.appendingPathComponent("Documents", isDirectory: true)
+        let support = root.appendingPathComponent("Support", isDirectory: true)
+        let store = SignaStateStore(baseDirectory: support, documentsDirectory: docs)
+        let fm = FileManager.default
+        var items = [ImportedAppItem]()
+        for (index, dir) in [docs, support, docs].enumerated() {
+            let url = dir.appendingPathComponent("Library/\(index)/demo.ipa")
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([2]).write(to: url)
+            items.append(ImportedAppItem(
+                displayName: "Demo", bundleIdentifier: "demo.app", version: "\(index)", fileSizeBytes: 1,
+                ipaURL: url, iconPNGData: Data([UInt8(index)])
+            ))
+        }
+        saveSnapshot(to: store, apps: items)
+        saveSnapshot(to: store, apps: items)
+        let keys = InMemoryKeychainStore()
+        XCTAssertEqual(try store.load(keychainStore: keys)?.apps, items)
+        let moved = docs.appendingPathComponent("Library/1/demo.ipa")
+        try fm.moveItem(at: items[1].ipaURL.deletingLastPathComponent(), to: moved.deletingLastPathComponent())
+        items[1].ipaURL = moved
+        // Only the IPA folders participate in migration, never private icons.
+        try fm.createDirectory(at: docs.appendingPathComponent("Icons"), withIntermediateDirectories: true)
+        try Data([9]).write(to: docs.appendingPathComponent("Icons/\(items[1].id.uuidString).png"))
+        XCTAssertEqual(try store.load(keychainStore: keys)?.apps, items)
+    }
+
     @MainActor
     func testOnlyMissingStateAllowsFirstLaunchWrites() throws {
         let root = try temporaryDirectory()

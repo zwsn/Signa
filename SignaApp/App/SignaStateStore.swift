@@ -267,18 +267,40 @@ final class SignaStateStore: @unchecked Sendable {
         let fm = FileManager.default
         try? fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
 
+        // Resolve each root only if used, once per snapshot rather than once per app.
+        lazy var docsPrefix = Self.directoryPrefix(documentsDirectory)
+        lazy var basePrefix = Self.directoryPrefix(baseDirectory)
+        func relativePath(for url: URL) -> String? {
+            let target = url.resolvingSymlinksInPath().standardizedFileURL.path
+            if target.hasPrefix(docsPrefix) {
+                let relative = String(target.dropFirst(docsPrefix.count))
+                return isSafeRelativePath(relative) ? "Documents/\(relative)" : nil
+            }
+            guard target.hasPrefix(basePrefix) else { return nil }
+            let relative = String(target.dropFirst(basePrefix.count))
+            return isSafeRelativePath(relative) ? relative : nil
+        }
+
+        var preparedIcons = false
         let appRecords: [PersistedAppRecord] = snapshot.apps.compactMap { app in
             guard let relativeIPAPath = relativePath(for: app.ipaURL) else { return nil }
             var relativeIconPath: String?
             if let iconData = app.iconPNGData, !iconData.isEmpty {
-                try? fm.createDirectory(at: iconsDirectory, withIntermediateDirectories: true)
                 let relIcon = "Icons/\(app.id.uuidString).png"
                 let iconURL = baseDirectory.appendingPathComponent(relIcon)
-                if !fm.fileExists(atPath: iconURL.path) {
-                    try? iconData.write(to: iconURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                }
                 if fm.fileExists(atPath: iconURL.path) {
                     relativeIconPath = relIcon
+                } else {
+                    do {
+                        if !preparedIcons {
+                            try fm.createDirectory(at: iconsDirectory, withIntermediateDirectories: true)
+                            preparedIcons = true
+                        }
+                        try iconData.write(to: iconURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                        relativeIconPath = relIcon
+                    } catch {
+                        Self.logger.error("Could not save a library icon.")
+                    }
                 }
             }
             return PersistedAppRecord(
@@ -345,20 +367,9 @@ final class SignaStateStore: @unchecked Sendable {
         }
     }
 
-    private func relativePath(for url: URL) -> String? {
-        let targetStd = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let docsStd = documentsDirectory.resolvingSymlinksInPath().standardizedFileURL.path
-        let docsPrefix = docsStd.hasSuffix("/") ? docsStd : "\(docsStd)/"
-        if targetStd.hasPrefix(docsPrefix) {
-            let relative = String(targetStd.dropFirst(docsPrefix.count))
-            return isSafeRelativePath(relative) ? "Documents/\(relative)" : nil
-        }
-
-        let baseStd = baseDirectory.resolvingSymlinksInPath().standardizedFileURL.path
-        let basePrefix = baseStd.hasSuffix("/") ? baseStd : "\(baseStd)/"
-        guard targetStd.hasPrefix(basePrefix) else { return nil }
-        let relative = String(targetStd.dropFirst(basePrefix.count))
-        return isSafeRelativePath(relative) ? relative : nil
+    private static func directoryPrefix(_ directory: URL) -> String {
+        let path = directory.resolvingSymlinksInPath().standardizedFileURL.path
+        return path.hasSuffix("/") ? path : "\(path)/"
     }
 
     private func resolveSafeURL(relativePath: String) -> URL? {
@@ -369,9 +380,11 @@ final class SignaStateStore: @unchecked Sendable {
             return documentsDirectory.appendingPathComponent(inner)
         }
         // Legacy records stored under Application Support/Signa/{Library,Signed}: prefer migrated Documents copy.
-        let migrated = documentsDirectory.appendingPathComponent(relativePath)
-        if FileManager.default.fileExists(atPath: migrated.path) {
-            return migrated
+        if relativePath.hasPrefix("Library/") || relativePath.hasPrefix("Signed/") {
+            let migrated = documentsDirectory.appendingPathComponent(relativePath)
+            if FileManager.default.fileExists(atPath: migrated.path) {
+                return migrated
+            }
         }
         return baseDirectory.appendingPathComponent(relativePath)
     }
