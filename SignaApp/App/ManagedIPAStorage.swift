@@ -77,6 +77,9 @@ struct ManagedIPAStorage: Sendable {
             guard legacy != destination, Self.isDirectory(legacy), Self.isDirectory(destination),
                   let items = try? fm.contentsOfDirectory(at: legacy, includingPropertiesForKeys: []) else { continue }
             for item in items {
+                // Do not expose an interrupted archive in Files or refresh its
+                // change time during migration. Cleanup inspects both Signed roots.
+                if destination == signed, Self.partialID(item.lastPathComponent) != nil { continue }
                 // A collision must keep both copies; moveItem never replaces an existing target.
                 try? fm.moveItem(at: item, to: destination.appendingPathComponent(item.lastPathComponent))
             }
@@ -88,6 +91,14 @@ struct ManagedIPAStorage: Sendable {
     /// Only exact names created by the engine and picker are ours. A directory
     /// created in this process may still belong to an open form or a pending copy.
     private static let workPrefixes = ["SignaWork-", "SignaIPAPick-", "SignaDylibPick-", "SignaCertPick-"]
+    private static let partialNameLength = 1 + 36 + ".partial".utf8.count
+
+    private static func partialID(_ name: String) -> UUID? {
+        guard name.utf8.count == partialNameLength, name.hasPrefix("."), name.hasSuffix(".partial"),
+              let id = UUID(uuidString: String(name.dropFirst().prefix(36))),
+              name == ".\(id.uuidString).partial" else { return nil }
+        return id
+    }
 
     private static func knownWorkID(_ name: String, includePicks: Bool) -> UUID? {
         guard let prefix = workPrefixes.first(where: { name.hasPrefix($0) }),
@@ -111,11 +122,17 @@ struct ManagedIPAStorage: Sendable {
         for root in documents == support ? [signed, downloads] : [signed, legacySigned, downloads] {
             let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { continue }
-            defer { close(fd) }
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { continue }
-            for name in names where name.hasPrefix(".") && name.hasSuffix(".partial") {
-                guard let id = UUID(uuidString: String(name.dropFirst().prefix(36))),
-                      name == ".\(id.uuidString).partial", id != activeJobID else { continue }
+            guard let stream = fdopendir(fd) else { close(fd); continue }
+            defer { closedir(stream) } // fdopendir consumed fd
+            // Stream the pinned directory. No list of all signed filenames, and
+            // no String allocation or file metadata reads for unrelated entries.
+            while let entry = readdir(stream) {
+                guard entry.pointee.d_namlen == Self.partialNameLength,
+                      entry.pointee.d_name.0 == 0x2e else { continue }
+                let name = withUnsafeBytes(of: &entry.pointee.d_name) { bytes in
+                    String(decoding: bytes.prefix(Self.partialNameLength), as: UTF8.self)
+                }
+                guard let id = Self.partialID(name), id != activeJobID else { continue }
                 var info = stat()
                 guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
                       info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, Self.predates(info, cutoff) else { continue }

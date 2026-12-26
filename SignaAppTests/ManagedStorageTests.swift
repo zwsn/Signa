@@ -101,6 +101,28 @@ extension SignaAppTests {
     }
 
     @MainActor
+    func testMigrationDoesNotExposeLegacyPartialInFilesBeforeCleanup() throws {
+        let root = try temporaryDirectory()
+        let storage = try ManagedIPAStorage(
+            store: SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents")),
+            temporary: temporaryDirectory()
+        )
+        let fm = FileManager.default
+        try fm.createDirectory(at: storage.legacySigned, withIntermediateDirectories: true)
+        let partial = storage.legacySigned.appendingPathComponent(".\(UUID().uuidString).partial")
+        try Data([0]).write(to: partial)
+        try Data([5]).write(to: storage.legacySigned.appendingPathComponent("released.ipa"))
+        storage.prepareAndMigrate()
+        XCTAssertTrue(fm.fileExists(atPath: partial.path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: storage.signed.path), ["released.ipa"])
+        XCTAssertEqual(storage.removeAbandonedFiles(
+            before: Date().addingTimeInterval(10), activeJobID: nil, includeStalePicks: true
+        ), 1)
+        XCTAssertFalse(fm.fileExists(atPath: partial.path))
+        XCTAssertEqual(try Data(contentsOf: storage.signed.appendingPathComponent("released.ipa")), Data([5]))
+    }
+
+    @MainActor
     func testColdScanCleansOnlyOwnedAbandonedDirectoriesAndPartialArchives() throws {
         let fm = FileManager.default
         let root = try temporaryDirectory()
