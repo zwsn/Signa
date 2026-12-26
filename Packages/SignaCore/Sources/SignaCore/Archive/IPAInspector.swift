@@ -86,6 +86,10 @@ public enum IPAInspector {
     }
 
     public static func inspect(ipaURL: URL) throws -> InspectedIPAMetadata {
+        try inspect(ipaURL: ipaURL, checkCancellation: Task.checkCancellation)
+    }
+
+    static func inspect(ipaURL: URL, checkCancellation: () throws -> Void) throws -> InspectedIPAMetadata {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: ipaURL.path),
               let sizeNum = attrs[.size] as? NSNumber
         else {
@@ -104,34 +108,12 @@ public enum IPAInspector {
         }
         defer { try? handle.close() }
 
-        let entries = try readCentralDirectory(from: handle, fileSize: fileSize, selection: .metadata)
-        try Task.checkCancellation()
-
-        // Find Payload/<App>.app/Info.plist (exact depth 3, ignoring __MACOSX).
-        var matchedAppFolder: String?
-        var mainInfoEntry: CentralDirectoryEntry?
-        for entry in entries where entry.name.hasSuffix("/Info.plist") {
-            let comps = pathComponents(entry.name)
-            guard comps.count == 3,
-                  comps[0] == "Payload",
-                  comps[1].hasSuffix(".app"),
-                  comps[2] == "Info.plist"
-            else {
-                continue
-            }
-            matchedAppFolder = comps[1]
-            mainInfoEntry = entry
-            break
-        }
-
-        guard let appFolder = matchedAppFolder else {
-            throw IPAInspectorError.missingAppBundle
-        }
-        guard let infoEntry = mainInfoEntry else {
-            throw IPAInspectorError.missingInfoPlist
-        }
-        try validateSafePath(infoEntry.name)
-
+        let entries = try readCentralDirectory(
+            from: handle, fileSize: fileSize, selection: .metadata, checkCancellation: checkCancellation
+        )
+        try checkCancellation()
+        let infoEntry = try mainInfo(in: entries)
+        let appFolder = pathComponents(infoEntry.name)[1]
         let infoData = try extractEntry(infoEntry, from: handle, maxBytes: maxPlistBytes)
         guard let infoDict = try? PropertyListSerialization.propertyList(
             from: infoData,
@@ -167,7 +149,6 @@ public enum IPAInspector {
             let isAppex = (comps[2] == "PlugIns" || comps[2] == "Extensions") && comps[3].hasSuffix(".appex")
             let isWatch = comps[2] == "Watch" && comps[3].hasSuffix(".app")
             guard isAppex || isWatch else { continue }
-            try validateSafePath(entry.name)
             guard let extData = try? extractEntry(entry, from: handle, maxBytes: maxPlistBytes),
                   let extPlist = try? PropertyListSerialization.propertyList(
                       from: extData,
@@ -200,7 +181,7 @@ public enum IPAInspector {
         extensions.sort { $0.relativePath < $1.relativePath }
 
         // Extract best matching primary app icon PNG (optional).
-        try Task.checkCancellation()
+        try checkCancellation()
         let iconData = extractBestIcon(entries: entries, appFolder: appFolder, infoDict: infoDict, from: handle)
 
         return InspectedIPAMetadata(
@@ -217,27 +198,63 @@ public enum IPAInspector {
 
     private enum EntrySelection { case all, metadata, mainAppFiles }
 
-    /// Count nonempty components without allocating an array of Data slices.
-    /// Only three-component paths can match Payload/<name>.app/<file>.
-    private static func hasAppFileDepth(_ path: Data) -> Bool {
-        path.withUnsafeBytes { bytes in
-            var components = 0
-            var between = true
-            for byte in bytes {
-                if byte == UInt8(ascii: "/") {
-                    between = true
-                } else if between {
-                    if components == 3 { return false }
-                    components += 1
-                    between = false
-                }
+    /// Inspect names before dropping assets from the metadata index. Keep only a slice of
+    /// the first Payload/*.app prefix and do not allocate a String per archive member.
+    private static func checkIPAPath(_ path: Data, appRoot: inout Data?) throws -> Bool {
+        try path.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let slash = UInt8(ascii: "/")
+            let dot = UInt8(ascii: ".")
+            func unsafePath() -> IPAInspectorError {
+                .unsafeArchivePath(String(decoding: path, as: UTF8.self))
             }
-            return components == 3 && !between
+            guard !bytes.isEmpty, bytes.first != slash, !(bytes.count >= 2 && bytes[1] == UInt8(ascii: ":")) else {
+                throw unsafePath()
+            }
+            func isDotComponent(_ start: Int, _ length: Int) -> Bool {
+                (length == 1 && bytes[start] == dot)
+                    || (length == 2 && bytes[start] == dot && bytes[start + 1] == dot)
+            }
+            var depth = 1
+            var start = 0
+            for index in bytes.indices {
+                let byte = bytes[index]
+                guard byte != 0, byte != UInt8(ascii: "\\") else { throw unsafePath() }
+                guard byte == slash else { continue }
+                let length = index - start
+                guard length > 0, !isDotComponent(start, length) else { throw unsafePath() }
+                if depth == 2, length > 4, bytes.starts(with: "Payload/".utf8),
+                   bytes[index - 4] == dot, bytes[index - 3] | 0x20 == UInt8(ascii: "a"),
+                   bytes[index - 2] | 0x20 == UInt8(ascii: "p"), bytes[index - 1] | 0x20 == UInt8(ascii: "p") {
+                    let prefix = path.prefix(index + 1)
+                    if let existing = appRoot {
+                        guard existing == prefix else { throw IPAInspectorError.invalidZipArchive }
+                    } else {
+                        appRoot = prefix
+                    }
+                }
+                depth += 1
+                start = index + 1
+            }
+            if isDotComponent(start, bytes.count - start) { throw unsafePath() }
+            return depth == 3 && start < bytes.count
         }
     }
 
+    private static func mainInfo(in entries: [CentralDirectoryEntry]) throws -> CentralDirectoryEntry {
+        var result: CentralDirectoryEntry?
+        for entry in entries where entry.name.hasSuffix("/Info.plist") {
+            let parts = pathComponents(entry.name)
+            guard parts.count == 3, parts[0] == "Payload", parts[1].hasSuffix(".app") else { continue }
+            guard result == nil else { throw IPAInspectorError.invalidZipArchive }
+            result = entry
+        }
+        guard let result else { throw IPAInspectorError.missingInfoPlist }
+        return result
+    }
+
     private static func readCentralDirectory(
-        from handle: FileHandle, fileSize: UInt64, selection: EntrySelection = .all
+        from handle: FileHandle, fileSize: UInt64, selection: EntrySelection = .all,
+        checkCancellation: () throws -> Void = Task.checkCancellation
     ) throws -> [CentralDirectoryEntry] {
         let searchLen = Int(min(fileSize, maxEOCDSearchBytes))
         let searchOffset = fileSize - UInt64(searchLen)
@@ -299,11 +316,13 @@ public enum IPAInspector {
         var entries: [CentralDirectoryEntry] = []
         entries.reserveCapacity(Int(min(entryCount, selection == .all ? 4096 : 32)))
         let infoSuffix = "/Info.plist".utf8
+        var appRoot: Data?
+        var parsed: UInt64 = 0
         var cursor = 0
         var nextCancellationCheck = 0
         while cursor + 46 <= cdData.count {
             if cursor >= nextCancellationCheck {
-                try Task.checkCancellation()
+                try checkCancellation()
                 nextCancellationCheck = cursor + 256 * 1024
             }
             guard readUInt32LE(cdData, at: cursor) == centralDirSignature else {
@@ -323,7 +342,9 @@ public enum IPAInspector {
             let headerStart = cursor
             let nameData = cdData[nameStart..<extraStart]
             cursor = nextEntry
-            if selection == .mainAppFiles && !hasAppFileDepth(nameData) { continue }
+            parsed += 1
+            let directChild = selection == .all ? false : try checkIPAPath(nameData, appRoot: &appRoot)
+            if selection == .mainAppFiles && !directChild { continue }
             // Import only needs Info.plists and direct children of the app for
             // icons. Don't allocate strings or retain metadata for other assets.
             if selection == .metadata && !nameData.suffix(infoSuffix.count).elementsEqual(infoSuffix) {
@@ -331,7 +352,7 @@ public enum IPAInspector {
                       cdData[extraStart - 3] | 0x20 == UInt8(ascii: "p"),
                       cdData[extraStart - 2] | 0x20 == UInt8(ascii: "n"),
                       cdData[extraStart - 1] | 0x20 == UInt8(ascii: "g"),
-                      hasAppFileDepth(nameData) else {
+                      directChild else {
                     continue
                 }
             }
@@ -384,6 +405,8 @@ public enum IPAInspector {
             }
         }
 
+        guard parsed == entryCount else { throw IPAInspectorError.invalidZipArchive }
+        if selection != .all, appRoot == nil { throw IPAInspectorError.missingAppBundle }
         return entries
     }
 
@@ -485,7 +508,6 @@ public enum IPAInspector {
             }
         }
         guard let best = primary ?? fallback,
-              (try? validateSafePath(best.name)) != nil,
               let data = try? extractEntry(best, from: handle, maxBytes: maxIconBytes),
               data.starts(with: [0x89, 0x50, 0x4E, 0x47]) // PNG magic
         else {
@@ -561,15 +583,8 @@ public enum IPAInspector {
         defer { try? handle.close() }
 
         let entries = try readCentralDirectory(from: handle, fileSize: fileSize, selection: .mainAppFiles)
-        guard let infoEntry = entries.first(where: { entry in
-            guard entry.name.hasSuffix("/Info.plist") else { return false }
-            let comps = pathComponents(entry.name)
-            return comps.count == 3 && comps[0] == "Payload" && comps[1].hasSuffix(".app") && comps[2] == "Info.plist"
-        }) else {
-            throw IPAInspectorError.missingInfoPlist
-        }
+        let infoEntry = try mainInfo(in: entries)
         let appFolder = pathComponents(infoEntry.name)[1]
-        try validateSafePath(infoEntry.name)
         let infoData = try extractEntry(infoEntry, from: handle, maxBytes: maxPlistBytes)
         guard let infoDict = try? PropertyListSerialization.propertyList(
             from: infoData,
@@ -588,7 +603,6 @@ public enum IPAInspector {
         }) else {
             return []
         }
-        try validateSafePath(execEntry.name)
 
         return try parseEmbeddedDylibs(from: execEntry, handle: handle)
     }
