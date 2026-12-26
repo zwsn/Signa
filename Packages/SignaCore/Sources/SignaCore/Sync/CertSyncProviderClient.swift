@@ -263,7 +263,7 @@ public struct CertSyncProviderClient: Sendable {
         let body = try JSONSerialization.data(withJSONObject: ["token": trimmedToken])
         let (data, response) = try await postJSON(to: endpoint, body: body)
         guard (200..<300).contains(response.statusCode) else {
-            throw decodeAPIError(statusCode: response.statusCode, data: data)
+            throw decodeAPIError(response, data: data)
         }
         return try verifyBundleJSON(data)
     }
@@ -326,7 +326,7 @@ public struct CertSyncProviderClient: Sendable {
         let body = try JSONSerialization.data(withJSONObject: ["orderNo": normalized])
         let (data, response) = try await postJSON(to: endpoint, body: body)
         guard (200..<300).contains(response.statusCode) else {
-            throw decodeAPIError(statusCode: response.statusCode, data: data)
+            throw decodeAPIError(response, data: data)
         }
         return try verifyBundleJSON(data)
     }
@@ -348,15 +348,41 @@ public struct CertSyncProviderClient: Sendable {
         return (data, response)
     }
 
-    private func decodeAPIError(statusCode: Int, data: Data) -> CertSyncError {
-        if let env = try? JSONDecoder().decode(CertSyncErrorEnvelope.self, from: data),
-           let detail = env.error {
-            return .apiError(statusCode: statusCode, detail: detail)
+    private func decodeAPIError(_ response: HTTPURLResponse, data: Data) -> CertSyncError {
+        let status = response.statusCode
+        let detail = (try? JSONDecoder().decode(CertSyncErrorEnvelope.self, from: data))?.error
+        var seconds = detail?.retryAfterSeconds
+        if status == 429 || detail?.code == "RATE_LIMITED" {
+            if let header = response.value(forHTTPHeaderField: "Retry-After"),
+               let delay = Self.retryDelay(header, now: Date()) {
+                seconds = delay
+            }
+            // A provider must not lock out the session indefinitely or overflow the countdown.
+            seconds = seconds.map { min(3600, max(1, $0)) }
         }
-        return .apiError(
-            statusCode: statusCode,
-            detail: CertSyncErrorDetail(code: "HTTP_\(statusCode)", retryAfterSeconds: nil, message: nil)
-        )
+        return .apiError(statusCode: status, detail: CertSyncErrorDetail(
+            code: detail?.code ?? "HTTP_\(status)", retryAfterSeconds: seconds, message: detail?.message
+        ))
+    }
+
+    static func retryDelay(_ header: String, now: Date) -> Int? {
+        let value = header.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return nil }
+        if value.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return Int(value) ?? Int.max
+        }
+        // RFC 9110: accept HTTP dates as well as decimal delay-seconds.
+        guard value.utf8.count <= 40 else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: value) {
+                return Int(exactly: ceil(date.timeIntervalSince(now)))
+            }
+        }
+        return nil
     }
 
     private func verifyBundleJSON(_ data: Data) throws -> VerifiedCertSyncPayload {
