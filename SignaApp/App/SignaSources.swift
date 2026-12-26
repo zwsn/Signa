@@ -7,6 +7,14 @@ public enum AddSourceOutcome: Equatable, Sendable {
 }
 
 extension SignaAppViewModel {
+    private static let sourceRefreshLimit = 4
+
+    struct QueuedSourceRefresh {
+        let id: String
+        let token: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
     public var sourceConflicts: [String: [SourceAppCandidate]] {
         guard sources.count > 1 else { return [:] }
         let parsedFeeds = sources.compactMap(\.feed)
@@ -198,6 +206,7 @@ extension SignaAppViewModel {
     }
 
     public func removeSource(id: String) {
+        cancelQueuedRefresh(id: id)
         sources.removeAll { $0.id == id }
     }
 
@@ -211,11 +220,50 @@ extension SignaAppViewModel {
         }
     }
 
+    private func cancelQueuedRefresh(id: String, token: UUID? = nil) {
+        guard let index = queuedSourceRefreshes.firstIndex(where: {
+            $0.id == id && (token == nil || $0.token == token)
+        }) else { return }
+        queuedSourceRefreshes.remove(at: index).continuation.resume(returning: false)
+    }
+
+    // Only overlapping batches or individual refreshes need to wait. A cancellation
+    // from an old task must never consume a new request for the same URL.
+    private func waitForRefreshSlot(id: String) async -> Bool {
+        guard !refreshingSourceIDs.contains(id),
+              !queuedSourceRefreshes.contains(where: { $0.id == id }) else { return false }
+        let token = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queuedSourceRefreshes.append(.init(id: id, token: token, continuation: continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelQueuedRefresh(id: id, token: token) }
+        }
+    }
+
     public func refreshSource(id: String, silentOfflineFailure: Bool = false) async {
-        guard !Task.isCancelled, let index = sources.firstIndex(where: { $0.id == id }),
-              refreshingSourceIDs.insert(id).inserted else { return }
-        defer { refreshingSourceIDs.remove(id) }
+        guard !Task.isCancelled, let index = sources.firstIndex(where: { $0.id == id }) else { return }
         let previousRefresh = sources[index].lastRefreshedAt
+        let mustWait = refreshingSourceIDs.count >= Self.sourceRefreshLimit
+        if mustWait {
+            guard await waitForRefreshSlot(id: id) else { return }
+        } else {
+            guard refreshingSourceIDs.insert(id).inserted else { return }
+        }
+        defer {
+            refreshingSourceIDs.remove(id)
+            if !queuedSourceRefreshes.isEmpty {
+                // Reserve the slot before resuming: another main-actor job may run first.
+                let next = queuedSourceRefreshes.removeFirst()
+                refreshingSourceIDs.insert(next.id)
+                next.continuation.resume(returning: true)
+            }
+        }
+        if mustWait {
+            guard !Task.isCancelled,
+                  sources.contains(where: { $0.id == id && $0.lastRefreshedAt == previousRefresh }) else { return }
+        }
         do {
             let feed = try await previewSourceFeed(from: id)
             finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .success(feed))
@@ -249,10 +297,9 @@ extension SignaAppViewModel {
     public func refreshAllSources(silentOfflineFailure: Bool = false) async {
         let ids = sources.map(\.id)
         guard !ids.isEmpty else { return }
-        let maxConcurrent = 4
         await withTaskGroup(of: Void.self) { group in
             var nextIndex = 0
-            while nextIndex < min(maxConcurrent, ids.count) {
+            while nextIndex < min(Self.sourceRefreshLimit, ids.count) {
                 let id = ids[nextIndex]
                 nextIndex += 1
                 group.addTask { await self.refreshSource(id: id, silentOfflineFailure: silentOfflineFailure) }

@@ -122,6 +122,90 @@ final class SignaSourcesTests: XCTestCase {
     }
 
     @MainActor
+    func testAnIndividualRefreshOverlappingLaunchSharesTheFourRequestLimit() async {
+        let probe = FeedRequests(holding: 4)
+        let model = probe.model(count: 4)
+        let launch = Task { await model.refreshSourcesOnLaunchIfNeeded() }
+        await probe.waitForFirstWave()
+        let added = probe.source(4)
+        model.sources.append(added)
+        // Both calls run on the main actor. The release can only run when the fifth
+        // request yields, so a per-batch-only cap will deterministically peak at five.
+        let release = Task { @MainActor in probe.release() }
+        await model.refreshSource(id: added.id)
+        await release.value
+        await launch.value
+        XCTAssertEqual(probe.peak, 4)
+        XCTAssertEqual(probe.requests.count, 5)
+        XCTAssertEqual(Set(probe.requests), Set(model.sources.map(\.feedURL)))
+        XCTAssertTrue(model.sources.allSatisfy { $0.feed != nil })
+        XCTAssertTrue(model.refreshingSourceIDs.isEmpty)
+    }
+
+    @MainActor
+    func testConcurrentIndividualRefreshesCoalesceQueuedDuplicatesAndDrainEverySlot() async {
+        let probe = FeedRequests(holding: 4)
+        let model = probe.model(count: 11)
+        let urls = model.sources.map(\.feedURL)
+        let entered = XCTestExpectation(description: "all requests started or queued")
+        entered.expectedFulfillmentCount = urls.count * 2
+        let tasks = (urls + urls).map { url in
+            Task { @MainActor in
+                entered.fulfill()
+                await model.refreshSource(id: url.absoluteString)
+            }
+        }
+        let result = await XCTWaiter.fulfillment(of: [entered], timeout: 3)
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(probe.requests.count, 4)
+        XCTAssertEqual(model.refreshingSourceIDs.count, 4)
+        probe.release()
+        for task in tasks { await task.value }
+        XCTAssertEqual(probe.peak, 4)
+        XCTAssertEqual(probe.requests.count, urls.count)
+        XCTAssertEqual(Set(probe.requests), Set(urls))
+        XCTAssertTrue(model.refreshingSourceIDs.isEmpty)
+    }
+
+    @MainActor
+    func testCancelledAndRemovedWaitersFinishBeforeAnySlotOpensAndCanRetry() async {
+        let probe = FeedRequests(holding: 4)
+        let model = probe.model(count: 4)
+        let batch = Task { await model.refreshAllSources() }
+        await probe.waitForFirstWave()
+        let cancelled = probe.source(4)
+        let removed = probe.source(5)
+        model.sources += [cancelled, removed]
+        let started = XCTestExpectation(description: "both waiters entered")
+        let ended = XCTestExpectation(description: "both waiters released")
+        started.expectedFulfillmentCount = 2
+        ended.expectedFulfillmentCount = 2
+        let waiters = [cancelled, removed].map { source in
+            Task { @MainActor in
+                started.fulfill()
+                await model.refreshSource(id: source.id)
+                ended.fulfill()
+            }
+        }
+        let entered = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+        XCTAssertEqual(entered, .completed)
+        waiters[0].cancel()
+        model.removeSource(id: removed.id)
+        let released = await XCTWaiter.fulfillment(of: [ended], timeout: 3)
+        XCTAssertEqual(released, .completed)
+        XCTAssertEqual(probe.requests.count, 4)
+        probe.release()
+        await batch.value
+        for waiter in waiters { await waiter.value }
+        model.sources.append(removed)
+        await model.refreshSource(id: cancelled.id)
+        await model.refreshSource(id: removed.id)
+        XCTAssertEqual(Array(probe.requests.suffix(2)), [cancelled.feedURL, removed.feedURL])
+        XCTAssertEqual(probe.requests.count, 6)
+        XCTAssertTrue(model.refreshingSourceIDs.isEmpty)
+    }
+
+    @MainActor
     func testCancellingSuspendedBatchReleasesIDsAndNeverPublishesLateResponses() async {
         let probe = FeedRequests(holding: 4)
         let model = probe.model(count: 9)

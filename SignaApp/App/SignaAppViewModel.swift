@@ -134,6 +134,7 @@ public final class SignaAppViewModel {
     }
     public var pendingSourceAdds: [PendingSourceAdd] = []
     public var refreshingSourceIDs: Set<String> = []
+    @ObservationIgnored var queuedSourceRefreshes: [QueuedSourceRefresh] = []
     public var sourceSearchQuery: String = ""
     public var activeDownloads: [String: SourceDownloadState] = [:]
     public var downloadErrors: [String: String] = [:]
