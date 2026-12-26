@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SignaCore
 import XCTest
 
@@ -31,6 +32,25 @@ extension SignaAppTests {
         let size = await storage.measure(activeJobID: nil, includeStalePicks: false)
         XCTAssertEqual(size.libraryBytes, 3)
         XCTAssertEqual(size.signedBytes, 3)
+    }
+
+    @MainActor
+    func testStorageBurstPublishesLatestSizesWithoutCreatingFolders() async throws {
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root.appendingPathComponent("Support"), documentsDirectory: root.appendingPathComponent("Documents"))
+        let storage = try ManagedIPAStorage(store: store)
+        storage.prepareAndMigrate()
+        try Data([1, 2, 3]).write(to: storage.signed.appendingPathComponent("signed.ipa"))
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore(), stateStore: store)
+        let published = expectation(description: "current size published")
+        withObservationTracking { _ = model.storageBreakdown } onChange: { published.fulfill() }
+        model.refreshStorageUsage()
+        try Data([7, 8, 9, 10]).write(to: storage.library.appendingPathComponent("another.ipa"))
+        for _ in 0..<20 { model.refreshStorageUsage() }
+        await fulfillment(of: [published], timeout: 2)
+        XCTAssertEqual(model.storageBreakdown.libraryBytes, 4)
+        XCTAssertEqual(model.storageBreakdown.signedBytes, 3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.downloads.path))
     }
 
     func testRemovalOnlyUnlinksOneManagedIPAAndNeverRecurses() throws {

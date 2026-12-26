@@ -226,7 +226,8 @@ public final class SignaAppViewModel {
     private var downloadActivityID: UUID?
     private var otaSessionToken: UUID?
     private var otaTimeoutTask: Task<Void, Never>?
-    private var storageRefreshGeneration: UInt64 = 0
+    private enum StorageScan { case idle, running, needsRefresh }
+    @ObservationIgnored private var storageScan: StorageScan = .idle
     private static let localOTAHostingTimeoutSeconds: Int = 180
     #if canImport(UIKit)
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -1724,15 +1725,26 @@ public final class SignaAppViewModel {
     }
 
     public func refreshStorageUsage() {
+        // Coalesce requests instead of running full traversals concurrently and
+        // discarding all but one of their results.
+        guard storageScan == .idle else {
+            storageScan = .needsRefresh
+            return
+        }
         guard let storage = try? ManagedIPAStorage(store: stateStore) else { return }
-        storageRefreshGeneration &+= 1
-        let generation = storageRefreshGeneration
+        storageScan = .running
         let activeJobID = activeSigningJob?.jobID
         let includeStalePicks = activeJobID == nil && activeIPAImport == nil
         Task.detached(priority: .utility) { [weak self] in
             let result = await storage.measure(activeJobID: activeJobID, includeStalePicks: includeStalePicks)
             await MainActor.run { [weak self] in
-                guard let self, self.storageRefreshGeneration == generation else { return }
+                guard let self else { return }
+                let refreshAgain = self.storageScan == .needsRefresh
+                self.storageScan = .idle
+                if refreshAgain {
+                    self.refreshStorageUsage()
+                    return
+                }
                 self.storageBreakdown = result
                 self.cacheSizeBytes = result.tempCacheBytes
             }
