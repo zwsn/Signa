@@ -76,6 +76,32 @@ final class SignaEngineTests: XCTestCase {
         }
     }
 
+    func testSigningExtractionAddsOwnerWriteWithoutChangingOrdinaryExtraction() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let input = root.appendingPathComponent("source")
+        let ipa = root.appendingPathComponent("demo.ipa")
+        let files = ["Payload/Demo.app/Frameworks/Bin": 0o555, "Payload/Demo.app/PlugIns/Widget.appex/Info.plist": 0o444]
+        for (relative, mode) in files {
+            let file = input.appendingPathComponent(relative)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1, 2]).write(to: file)
+            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+        }
+        try FastIPAArchive.archive(directory: input, to: ipa)
+        for signing in [false, true] {
+            let output = root.appendingPathComponent("extracted-\(signing)")
+            try FastIPAArchive.extract(zipURL: ipa, to: output, writableForSigning: signing)
+            for (relative, mode) in files {
+                let file = output.appendingPathComponent(relative)
+                let attrs = try fm.attributesOfItem(atPath: file.path)
+                XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, signing ? (mode | 0o600) : mode)
+                XCTAssertEqual(try Data(contentsOf: file), Data([1, 2]))
+            }
+        }
+    }
+
     func testArchivePublicationCleansUpFailuresAndPreservesExistingOutput() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -52,6 +52,7 @@ public enum FastIPAArchive {
     public static func extract(
         zipURL: URL,
         to destinationDir: URL,
+        writableForSigning: Bool = false,
         progressInterval: UInt64 = 1,
         onProgress: ((UInt64, UInt64) throws -> Void)? = nil
     ) throws {
@@ -60,7 +61,9 @@ public enum FastIPAArchive {
             zipURL.withUnsafeFileSystemRepresentation { zipPath in
                 destinationDir.withUnsafeFileSystemRepresentation { destPath in
                     guard let zipPath, let destPath else { return -1 }
-                    return signa_fast_unzip(zipPath, destPath, progressInterval, callback, context, &errBuf, errBuf.count)
+                    return signa_fast_unzip(
+                        zipPath, destPath, writableForSigning, progressInterval, callback, context, &errBuf, errBuf.count
+                    )
                 }
             }
         }

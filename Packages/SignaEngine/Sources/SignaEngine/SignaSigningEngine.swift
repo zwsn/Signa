@@ -116,7 +116,10 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         guard fm.fileExists(atPath: request.app.ipaURL.path) else {
             throw SigningEngineError.preSignValidationFailed(.missingIPAFile)
         }
-        try FastIPAArchive.extract(zipURL: request.app.ipaURL, to: unpackDir, progressInterval: 25) { processed, total in
+        // Prepare read-only frameworks for zsign's O_RDWR during extraction, not in a separate tree scan.
+        try FastIPAArchive.extract(
+            zipURL: request.app.ipaURL, to: unpackDir, writableForSigning: true, progressInterval: 25
+        ) { processed, total in
             try ensureNotCancelled()
             guard total > 0 else { return }
             let p = 0.05 + 0.25 * (Double(processed) / Double(total))
@@ -131,8 +134,6 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         guard let appBundleURL = try findMainAppBundle(in: payloadDir) else {
             throw SigningEngineError.preSignValidationFailed(.invalidAppBundle)
         }
-        // Ensure extracted read-only binaries/frameworks (e.g. 0555 frameworks) are writable before zsign opens them O_RDWR.
-        try makeTreeWritable(at: appBundleURL)
         try ensureNotCancelled()
 
         guard let p12Data = try keychainStore.loadSecret(account: "\(request.identity.sha256Fingerprint).p12") else {
@@ -159,7 +160,6 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             for folderName in ["PlugIns", "Extensions", "Watch"] {
                 let extDir = appBundleURL.appendingPathComponent(folderName, isDirectory: true)
                 if fm.fileExists(atPath: extDir.path) {
-                    try makeTreeWritable(at: extDir)
                     try fm.removeItem(at: extDir)
                     if fm.fileExists(atPath: extDir.path) {
                         throw SigningEngineError.failed("Unable to remove embedded extensions directory '\(folderName)'.")
@@ -172,7 +172,6 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             let retainedExtensions = (try? AppexInspector.inspectAppBundle(at: appBundleURL)) ?? []
             for ext in retainedExtensions {
                 let extURL = appBundleURL.appendingPathComponent(ext.relativePath, isDirectory: true)
-                try makeTreeWritable(at: extURL)
                 let extProvURL = extURL.appendingPathComponent("embedded.mobileprovision")
                 if fm.fileExists(atPath: extProvURL.path) {
                     try? fm.removeItem(at: extProvURL)
@@ -187,7 +186,6 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
                    options: [.skipsHiddenFiles]
                ) {
                 for entry in entries where entry.pathExtension.lowercased() == "appex" {
-                    try makeTreeWritable(at: entry)
                     let extProvURL = entry.appendingPathComponent("embedded.mobileprovision")
                     if fm.fileExists(atPath: extProvURL.path) {
                         try? fm.removeItem(at: extProvURL)
@@ -320,34 +318,5 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         let cleaned = raw.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
         let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return trimmed.isEmpty ? "SignaApp" : trimmed
-    }
-
-    private func makeTreeWritable(at directoryURL: URL) throws {
-        let fm = FileManager.default
-        if let attrs = try? fm.attributesOfItem(atPath: directoryURL.path),
-           let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue {
-            try? fm.setAttributes([.posixPermissions: perms | 0o700], ofItemAtPath: directoryURL.path)
-        }
-        guard let enumerator = fm.enumerator(
-            at: directoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-            options: []
-        ) else {
-            return
-        }
-        for case let url as URL in enumerator {
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            if values?.isSymbolicLink == true {
-                continue
-            }
-            let isDir = values?.isDirectory ?? false
-            let needed = isDir ? 0o700 : 0o600
-            if let attrs = try? fm.attributesOfItem(atPath: url.path),
-               let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue {
-                if (perms & needed) != needed {
-                    try? fm.setAttributes([.posixPermissions: perms | needed], ofItemAtPath: url.path)
-                }
-            }
-        }
     }
 }

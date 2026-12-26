@@ -142,6 +142,7 @@ static int ensure_parent_dir(const char *full_path) {
 int signa_fast_unzip(
     const char *zip_path,
     const char *dest_dir,
+    bool writable_for_signing,
     uint64_t progress_interval,
     SignaZipProgressCallback progress_cb,
     void *context,
@@ -277,6 +278,16 @@ int signa_fast_unzip(
                             break;
                         }
                     }
+                    // Restore the mode on the open descriptor. Directories are created
+                    // as 0755; neither they nor links need a second permissions walk.
+                    mode_t perm = (mode_t)(unix_mode & 0777);
+                    if (perm != 0 && rc == 0) {
+                        if (writable_for_signing) perm |= S_IRUSR | S_IWUSR;
+                        if (fchmod(fileno(fp), perm) != 0) {
+                            set_error(err_buf, err_buf_len, "Cannot set file permissions for %s: %s", entry_name, strerror(errno));
+                            rc = -1;
+                        }
+                    }
                     // Buffered writes may succeed even when the final flush runs out of space.
                     if (fclose(fp) != 0 && rc == 0) {
                         set_error(err_buf, err_buf_len, "Failed to flush extracted file %s: %s", entry_name, strerror(errno));
@@ -289,10 +300,6 @@ int signa_fast_unzip(
                             rc = -1;
                         }
                         break;
-                    }
-                    mode_t perm = (mode_t)(unix_mode & 0777);
-                    if (perm != 0) {
-                        chmod(out_path, perm);
                     }
                 }
             }
