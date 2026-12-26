@@ -157,6 +157,7 @@ targets:
       - path: SignaApp/App/CertificateMaterialTransaction.swift
       - path: SignaApp/App/SignaSources.swift
       - path: SignaApp/App/BackgroundIPADownloadManager.swift
+      - path: SignaApp/App/BackgroundIPADownloadState.swift
       - path: SignaApp/App/SignaLiveActivityController.swift
       - path: SignaApp/UI/Signing/SigningDraft.swift
       - path: SignaApp/UI/Signing/VerificationSummary.swift
