@@ -5,7 +5,7 @@ import XCTest
 
 /// URLSession can discard an unexpected HEAD body and normalize headers. Read the
 /// entire connection instead, with bounded I/O and no proxy, DNS or HTTP cache.
-private struct LoopbackPeer {
+private struct LoopbackPeer: Sendable {
     let stream: FileHandle
 
     init(port: UInt16) throws {
@@ -255,6 +255,71 @@ final class LoopbackHTTPBoundaryTests: XCTestCase {
         XCTAssertEqual(retry.body, sample)
         XCTAssertEqual(server.boundPort, port)
         try await waitForConnections(0)
+    }
+
+    func testConcurrentRangesMergeSelfUpdateProgressAndCompleteOnlyAfterTheGapCloses() async throws {
+        final class Progress: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [(bytes: Int64, total: Int64)] = []
+            func record(_ bytes: Int64, _ total: Int64) { lock.withLock { events.append((bytes, total)) } }
+            var snapshot: [(bytes: Int64, total: Int64)] { lock.withLock { events } }
+        }
+
+        // Several requests cross the 256 KiB streaming boundary. Each block has
+        // different contents so a shared cursor or seek error cannot go unnoticed.
+        let unit = 64 * 1024
+        let payload = (UInt8(0)..<16).reduce(into: Data()) { data, block in
+            data.append(Data(repeating: block, count: unit))
+        } + sample
+        try payload.write(to: file)
+        let progress = Progress()
+        let port = try await server.start(servingFileAt: file, onProgress: { progress.record($0, $1) })
+        let intervals = [
+            0..<(6 * unit + 3), (4 * unit + 2)..<(9 * unit), (12 * unit)..<payload.count,
+            (14 * unit)..<(payload.count - 1), 0..<(6 * unit + 3),
+        ]
+        // Hold back the last CRLF until all five requests are active on one listener.
+        let peers = try intervals.map { interval in
+            let peer = try LoopbackPeer(port: port)
+            try peer.send("GET /app.ipa HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n"
+                + "Range: bytes=\(interval.lowerBound)-\(interval.upperBound - 1)\r\n")
+            return peer
+        }
+        try await waitForConnections(peers.count)
+        XCTAssertTrue(progress.snapshot.isEmpty)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (peer, interval) in zip(peers, intervals) {
+                group.addTask {
+                    try peer.send("\r\n")
+                    let reply = try peer.receive()
+                    XCTAssertEqual(reply.status, 206)
+                    XCTAssertEqual(reply.fields["content-range"],
+                                   "bytes \(interval.lowerBound)-\(interval.upperBound - 1)/\(payload.count)")
+                    XCTAssertEqual(reply.body, payload.subdata(in: interval))
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        // The union has a three-block gap, although the sum of response lengths
+        // exceeds the whole file. Replaying covered bytes cannot fill that gap.
+        let partial = progress.snapshot
+        XCTAssertEqual(partial.last?.bytes, Int64(payload.count - 3 * unit))
+        XCTAssertEqual(try request(port, range: "bytes=0-\(9 * unit - 1)").status, 206)
+        XCTAssertEqual(try request(port, method: "HEAD").status, 200)
+        XCTAssertEqual(try request(port, range: "bytes=\(payload.count)-").status, 416)
+        XCTAssertEqual(progress.snapshot.count, partial.count)
+
+        let bridge = try request(port, range: "bytes=\(8 * unit)-\(13 * unit - 1)")
+        XCTAssertEqual(bridge.body, payload.subdata(in: (8 * unit)..<(13 * unit)))
+        XCTAssertEqual(try request(port, range: "bytes=-64").body, sample)
+        let all = progress.snapshot
+        XCTAssertTrue(all.allSatisfy { $0.total == Int64(payload.count) && $0.bytes > 0 && $0.bytes <= $0.total })
+        XCTAssertTrue(zip(all, all.dropFirst()).allSatisfy { $0.bytes < $1.bytes })
+        XCTAssertEqual(all.last?.bytes, Int64(payload.count))
+        XCTAssertEqual(all.filter { $0.bytes == $0.total }.count, 1)
+        try await waitForConnections(0)
+        XCTAssertEqual(server.boundPort, port)
     }
 
     func testStoppingFromProgressClosesTheStreamBeforeReturningToItsCallback() async throws {
