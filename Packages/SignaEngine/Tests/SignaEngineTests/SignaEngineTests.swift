@@ -76,6 +76,30 @@ final class SignaEngineTests: XCTestCase {
         }
     }
 
+    func testArchivePublicationCleansUpFailuresAndPreservesExistingOutput() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let final = root.appendingPathComponent("demo.ipa")
+        XCTAssertThrowsError(try SignaSigningEngine.publishArchive(to: final, jobID: UUID()) { partial in
+            try Data([1]).write(to: partial)
+            XCTAssertFalse(fm.fileExists(atPath: final.path))
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty)
+
+        try SignaSigningEngine.publishArchive(to: final, jobID: UUID()) { partial in
+            try Data([2]).write(to: partial)
+            XCTAssertFalse(fm.fileExists(atPath: final.path))
+        }
+        XCTAssertThrowsError(try SignaSigningEngine.publishArchive(to: final, jobID: UUID()) { partial in
+            try Data([3]).write(to: partial)
+        })
+        XCTAssertEqual(try Data(contentsOf: final), Data([2]))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["demo.ipa"])
+    }
+
     func testAPFSCloneOrCopy() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("SignaCloneTest-\(UUID().uuidString)")

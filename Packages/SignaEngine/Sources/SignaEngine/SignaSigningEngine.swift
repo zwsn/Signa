@@ -256,17 +256,20 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         let safeBase = sanitizeFilename(request.displayName)
         let outURL = signedOutputDirectory.appendingPathComponent("\(safeBase)-\(jobID.uuidString.prefix(8)).ipa")
 
-        // Stage Payload/ alone so archive root contains Payload/<App>.app
+        // Both directories belong to this job. Rename instead of cloning the entire
+        // verified tree (or copying it on volumes without APFS clone support).
         let archiveStage = workDir.appendingPathComponent("stage", isDirectory: true)
         try fm.createDirectory(at: archiveStage, withIntermediateDirectories: true)
         let stagedPayload = archiveStage.appendingPathComponent("Payload", isDirectory: true)
-        try APFSFileOps.cloneOrCopy(from: payloadDir, to: stagedPayload)
+        try fm.moveItem(at: payloadDir, to: stagedPayload)
 
-        try FastIPAArchive.archive(directory: archiveStage, to: outURL, compression: compression) { processed, total in
-            guard total > 0 else { return }
-            if processed == total || processed % 25 == 0 {
-                let p = 0.86 + 0.14 * (Double(processed) / Double(total))
-                onProgress(snapshot(phase: .package, fraction: min(p, 1.0), canCancel: false, report: report))
+        try Self.publishArchive(to: outURL, jobID: jobID) { partialURL in
+            try FastIPAArchive.archive(directory: archiveStage, to: partialURL, compression: compression) { processed, total in
+                guard total > 0 else { return }
+                if processed == total || processed % 25 == 0 {
+                    let p = 0.86 + 0.14 * (Double(processed) / Double(total))
+                    onProgress(snapshot(phase: .package, fraction: min(p, 1.0), canCancel: false, report: report))
+                }
             }
         }
 
@@ -279,6 +282,19 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         )
         onProgress(finalSnap)
         return finalSnap
+    }
+
+    /// The final filename becomes visible only after ZIP finalization. Keep the
+    /// temporary file on the output volume so publishing never copies IPA bytes.
+    static func publishArchive(to destination: URL, jobID: UUID, write: (URL) throws -> Void) throws {
+        let partial = destination.deletingLastPathComponent().appendingPathComponent(".\(jobID.uuidString).partial")
+        do {
+            try write(partial)
+            try FileManager.default.moveItem(at: partial, to: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
     }
 
     private func findMainAppBundle(in payloadURL: URL) throws -> URL? {
