@@ -379,6 +379,27 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testRefreshCannotReplaceANewerSubscriptionAtTheSameEndpoint() throws {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        let url = URL(string: "https://feed.example/apps")!
+        let feed = try UniversalSourceParser.parse(data: Data(#"{"name":"Replacement","apps":[]}"#.utf8), sourceURL: url)
+        let oldDate = Date(timeIntervalSince1970: 100)
+        let freshDate = Date(timeIntervalSince1970: 200)
+        let replacement = SubscribedSource(feedURL: url, hostname: "feed.example", name: "New", lastRefreshedAt: freshDate)
+        model.sources = [replacement]
+        model.finishSourceRefresh(id: replacement.id, previousRefresh: oldDate, result: .success(feed))
+        model.finishSourceRefresh(id: replacement.id, previousRefresh: oldDate, result: .failure(URLError(.timedOut)))
+        XCTAssertEqual(model.sources, [replacement])
+        model.finishSourceRefresh(id: replacement.id, previousRefresh: freshDate, result: .failure(URLError(.timedOut)))
+        XCTAssertNotNil(model.sources.first?.lastError)
+        model.finishSourceRefresh(id: replacement.id, previousRefresh: freshDate, result: .success(feed))
+        XCTAssertNil(model.sources.first?.lastError)
+        XCTAssertEqual(model.sources.first?.name, feed.name)
+        XCTAssertEqual(model.sources.first?.feed, feed)
+        XCTAssertNotEqual(model.sources.first?.lastRefreshedAt, freshDate)
+    }
+
+    @MainActor
     func testUpdatesMatchTheExactFeedAndIgnoreSignedOrUnrelatedCopies() throws {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         let data = Data(#"{"apps":[{"name":"Demo","bundleIdentifier":"demo.app","version":"10","downloadURL":"https://cdn.example/demo.ipa"}]}"#.utf8)

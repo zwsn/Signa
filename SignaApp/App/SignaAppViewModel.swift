@@ -734,29 +734,38 @@ public final class SignaAppViewModel {
     }
 
     public func refreshSource(id: String, silentOfflineFailure: Bool = false) async {
-        guard let url = sources.first(where: { $0.id == id })?.feedURL else { return }
-        guard !refreshingSourceIDs.contains(id) else { return }
-        refreshingSourceIDs.insert(id)
+        guard !Task.isCancelled, let index = sources.firstIndex(where: { $0.id == id }),
+              refreshingSourceIDs.insert(id).inserted else { return }
         defer { refreshingSourceIDs.remove(id) }
+        let previousRefresh = sources[index].lastRefreshedAt
         do {
-            let feed = try await previewSourceFeed(from: url.absoluteString)
-            guard let currentIdx = sources.firstIndex(where: { $0.id == id }) else { return }
-            sources[currentIdx].name = feed.name
-            sources[currentIdx].subtitle = feed.subtitle
-            sources[currentIdx].feed = feed
-            sources[currentIdx].lastRefreshedAt = Date()
-            sources[currentIdx].lastError = nil
+            let feed = try await previewSourceFeed(from: id)
+            finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .success(feed))
         } catch {
-            if error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
-                return
-            }
-            if silentOfflineFailure, Self.isOfflineNetworkError(error) {
-                return
-            }
-            // Preserve the last snapshot and expose the compact amber retry state.
-            guard let currentIdx = sources.firstIndex(where: { $0.id == id }) else { return }
-            sources[currentIdx].lastError = error.localizedDescription
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if silentOfflineFailure, Self.isOfflineNetworkError(error) { return }
+            finishSourceRefresh(id: id, previousRefresh: previousRefresh, result: .failure(error))
         }
+    }
+
+    func finishSourceRefresh(id: String, previousRefresh: Date?, result: Result<ParsedSourceFeed, Error>) {
+        // A subscription removed and re-added at the same URL has its own snapshot.
+        guard !Task.isCancelled,
+              let index = sources.firstIndex(where: { $0.id == id && $0.lastRefreshedAt == previousRefresh })
+        else { return }
+        var source = sources[index]
+        switch result {
+        case .success(let feed):
+            source.name = feed.name
+            source.subtitle = feed.subtitle
+            source.feed = feed
+            source.lastRefreshedAt = Date()
+            source.lastError = nil
+        case .failure(let error):
+            source.lastError = error.localizedDescription
+        }
+        // Commit once so observers and persistence never see a partially refreshed feed.
+        sources[index] = source
     }
 
     public func refreshAllSources(silentOfflineFailure: Bool = false) async {
