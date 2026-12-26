@@ -2,6 +2,19 @@ import XCTest
 @testable import SignaInstall
 
 final class SignaInstallTests: XCTestCase {
+    func testDeliveredRangesMergeGapsRetriesAndOutOfOrderChunks() {
+        var delivered = DeliveredRanges()
+        var expected: Set<Int64> = []
+        let chunks: [Range<Int64>] = [
+            90..<100, 0..<10, 20..<30, 45..<50, 40..<42, 20..<30,
+            25..<46, 85..<96, 60..<70, 50..<60, 0..<90, 3..<8
+        ]
+        for chunk in chunks {
+            expected.formUnion(chunk)
+            XCTAssertEqual(delivered.record(chunk), Int64(expected.count), "After \(chunk)")
+        }
+    }
+
     func testConcurrentServerStartsAlwaysResolveAndAllowRestart() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data([1, 2, 3]).write(to: file)

@@ -71,6 +71,32 @@ private final class SendableFileHandle: @unchecked Sendable {
     }
 }
 
+/// Sorted disjoint ranges, using exclusive upper bounds. Consecutive chunks
+/// extend the tail in place without sorting or rebuilding an array.
+struct DeliveredRanges {
+    private var ranges: [Range<Int64>] = []
+
+    mutating func record(_ chunk: Range<Int64>) -> Int64 {
+        var lower = chunk.lowerBound
+        var upper = chunk.upperBound
+        var limit = ranges.count
+        while limit > 0, ranges[limit - 1].lowerBound > upper { limit -= 1 }
+        var first = limit
+        while first > 0, ranges[first - 1].upperBound >= lower {
+            first -= 1
+            lower = min(lower, ranges[first].lowerBound)
+            upper = max(upper, ranges[first].upperBound)
+        }
+        if first == limit {
+            ranges.insert(lower..<upper, at: first)
+        } else {
+            ranges[first] = lower..<upper
+            if first + 1 < limit { ranges.removeSubrange((first + 1)..<limit) }
+        }
+        return ranges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
+    }
+}
+
 /// Network.framework loopback file server supporting HEAD, GET and Range.
 public final class LoopbackHTTPServer: @unchecked Sendable {
     private static let maxHeaderBytes = 16 * 1024
@@ -87,7 +113,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private var routePath: String = "/app.ipa"
     private var onLog: (@Sendable (RequestLogEntry) -> Void)?
     private var onProgress: (@Sendable (_ bytesTransferred: Int64, _ totalBytes: Int64) -> Void)?
-    private var deliveredRanges: [(start: Int64, end: Int64)] = []
+    private var deliveredRanges = DeliveredRanges()
     private var lastReportedBytes: Int64 = 0
     private var lastProgressReportUptimeNanos: UInt64 = 0
 
@@ -212,7 +238,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             connection.cancel()
         }
         activeConnections.removeAll()
-        deliveredRanges.removeAll()
+        deliveredRanges = DeliveredRanges()
         lastReportedBytes = 0
         lastProgressReportUptimeNanos = 0
     }
@@ -648,28 +674,12 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     }
 
     private func recordDeliveredRange(start: Int64, end: Int64, isFinalChunk: Bool) {
-        guard fileSize > 0, end >= start else { return }
+        guard let onProgress, fileSize > 0, end >= start else { return }
         let clampedStart = max(0, start)
         let clampedEnd = min(fileSize - 1, end)
         guard clampedEnd >= clampedStart else { return }
 
-        deliveredRanges.append((start: clampedStart, end: clampedEnd))
-        deliveredRanges.sort { lhs, rhs in
-            lhs.start == rhs.start ? lhs.end < rhs.end : lhs.start < rhs.start
-        }
-
-        var merged: [(start: Int64, end: Int64)] = []
-        merged.reserveCapacity(deliveredRanges.count)
-        for interval in deliveredRanges {
-            if let last = merged.last, interval.start <= last.end + 1 {
-                merged[merged.count - 1].end = max(last.end, interval.end)
-            } else {
-                merged.append(interval)
-            }
-        }
-        deliveredRanges = merged
-
-        let uniqueBytes = min(fileSize, merged.reduce(Int64(0)) { $0 + ($1.end - $1.start + 1) })
+        let uniqueBytes = deliveredRanges.record(clampedStart..<(clampedEnd + 1))
         guard uniqueBytes > lastReportedBytes else { return }
 
         let nowNanos = DispatchTime.now().uptimeNanoseconds
@@ -681,7 +691,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         if shouldEmit {
             lastReportedBytes = uniqueBytes
             lastProgressReportUptimeNanos = nowNanos
-            onProgress?(uniqueBytes, fileSize)
+            onProgress(uniqueBytes, fileSize)
         }
     }
 
