@@ -317,20 +317,23 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
                 accumulated.append(data)
             }
 
-            if let headerEnd = accumulated.range(of: Data("\r\n\r\n".utf8)) {
-                let headerData = accumulated.subdata(in: 0..<headerEnd.lowerBound)
-                self.processHTTPRequest(headerData: headerData, connection: connection, remoteAddress: remoteAddress)
-                return
-            }
-
-            if accumulated.count > Self.maxHeaderBytes {
+            let headerEnd = accumulated.range(of: Data("\r\n\r\n".utf8))
+            // Count the terminator but not any following bytes in the same read.
+            if (headerEnd?.upperBound ?? accumulated.count) > Self.maxHeaderBytes {
+                let isHead = String(decoding: accumulated.prefix(5), as: UTF8.self).uppercased() == "HEAD "
                 self.sendSimpleResponse(
                     connection: connection,
                     statusCode: 431,
                     reason: "Request Header Fields Too Large",
                     body: Data("Header too large\n".utf8),
-                    method: "GET"
+                    method: isHead ? "HEAD" : "GET"
                 )
+                return
+            }
+
+            if let headerEnd {
+                let headerData = accumulated.subdata(in: 0..<headerEnd.lowerBound)
+                self.processHTTPRequest(headerData: headerData, connection: connection, remoteAddress: remoteAddress)
                 return
             }
 
