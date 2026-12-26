@@ -58,22 +58,6 @@ public struct RequestLogEntry: Identifiable, Sendable, Equatable {
     }
 }
 
-private final class SendableFileHandle: @unchecked Sendable {
-    let rawHandle: FileHandle
-
-    init(_ rawHandle: FileHandle) {
-        self.rawHandle = rawHandle
-    }
-
-    func read(upToCount count: Int) throws -> Data? {
-        try rawHandle.read(upToCount: count)
-    }
-
-    func close() {
-        try? rawHandle.close()
-    }
-}
-
 /// Sorted disjoint ranges, using exclusive upper bounds. Consecutive chunks
 /// extend the tail in place without sorting or rebuilding an array.
 struct DeliveredRanges {
@@ -110,7 +94,20 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private var listener: NWListener?
     private var pendingStart: CheckedContinuation<UInt16, Error>?
     private var readyPort: UInt16?
-    private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
+
+    // The server queue owns open files. A peer reset may terminate a connection
+    // before Network.framework processes its last send completion.
+    private struct ActiveConnection {
+        let connection: NWConnection
+        var file: FileHandle?
+
+        mutating func closeFile() {
+            try? file?.close()
+            file = nil
+        }
+    }
+
+    private var activeConnections: [ObjectIdentifier: ActiveConnection] = [:]
     private var fileURL: URL?
     private var fileSize: Int64 = 0
     private var routePath: String = "/app.ipa"
@@ -252,8 +249,9 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         onLog = nil
         onProgress = nil
         pending?.resume(throwing: error)
-        for (_, connection) in activeConnections {
-            connection.cancel()
+        for active in activeConnections.values {
+            try? active.file?.close()
+            active.connection.cancel()
         }
         activeConnections.removeAll()
         deliveredRanges = DeliveredRanges()
@@ -281,12 +279,16 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         }
 
         let key = ObjectIdentifier(connection)
-        activeConnections[key] = connection
-        connection.stateUpdateHandler = { [weak self] state in
-            if case .cancelled = state {
-                self?.activeConnections.removeValue(forKey: key)
-            } else if case .failed = state {
-                self?.activeConnections.removeValue(forKey: key)
+        activeConnections[key] = ActiveConnection(connection: connection)
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
+            switch state {
+            case .cancelled, .failed:
+                let active = self.activeConnections.removeValue(forKey: key)
+                try? active?.file?.close()
+                if case .failed = state { connection.cancel() }
+            default:
+                break
             }
         }
         connection.start(queue: queue)
@@ -294,8 +296,8 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     }
 
     private func receiveRequestHeaders(connection: NWConnection, buffer: Data, remoteAddress: String) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
-            guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak connection] data, _, isComplete, error in
+            guard let self, let connection, self.activeConnections[ObjectIdentifier(connection)] != nil else { return }
             if let error {
                 self.emitLog(
                     RequestLogEntry(
@@ -511,12 +513,13 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             return
         }
 
-        let handle: SendableFileHandle
+        let key = ObjectIdentifier(connection)
         do {
-            let rawHandle = try FileHandle(forReadingFrom: fileURL)
-            try rawHandle.seek(toOffset: UInt64(startByte))
-            handle = SendableFileHandle(rawHandle)
+            let handle = try FileHandle(forReadingFrom: fileURL)
+            activeConnections[key]?.file = handle
+            try handle.seek(toOffset: UInt64(startByte))
         } catch {
+            activeConnections[key]?.closeFile()
             sendSimpleResponse(
                 connection: connection,
                 statusCode: 500,
@@ -540,13 +543,10 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         }
 
         let finalStatusCode = statusCode
-        connection.send(content: Data(responseHeader.utf8), completion: .contentProcessed { [weak self, startByte] error in
-            guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else {
-                handle.close()
-                return
-            }
+        connection.send(content: Data(responseHeader.utf8), completion: .contentProcessed { [weak self, weak connection, startByte] error in
+            guard let self, let connection, self.activeConnections[key] != nil else { return }
             if let error {
-                handle.close()
+                self.activeConnections[key]?.closeFile()
                 self.emitLog(
                     RequestLogEntry(
                         remoteAddress: remoteAddress,
@@ -565,7 +565,6 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
 
             self.streamBody(
                 connection: connection,
-                handle: handle,
                 currentOffset: startByte,
                 remaining: contentLength,
                 sentSoFar: 0,
@@ -581,7 +580,6 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
 
     private func streamBody(
         connection: NWConnection,
-        handle: SendableFileHandle,
         currentOffset: Int64,
         remaining: Int64,
         sentSoFar: Int64,
@@ -592,8 +590,11 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         rangeHeader: String?,
         statusCode: Int
     ) {
+        let key = ObjectIdentifier(connection)
+        // A progress callback may have stopped or replaced this session.
+        guard let handle = activeConnections[key]?.file else { return }
         if remaining <= 0 {
-            handle.close()
+            activeConnections[key]?.closeFile()
             connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
                 connection.cancel()
             })
@@ -617,7 +618,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         do {
             chunk = try handle.read(upToCount: toRead) ?? Data()
         } catch {
-            handle.close()
+            activeConnections[key]?.closeFile()
             emitLog(
                 RequestLogEntry(
                     remoteAddress: remoteAddress,
@@ -635,7 +636,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         }
 
         if chunk.isEmpty {
-            handle.close()
+            activeConnections[key]?.closeFile()
             connection.cancel()
             emitLog(
                 RequestLogEntry(
@@ -656,13 +657,10 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         let nextOffset = currentOffset + chunkCount
         let nextRemaining = remaining - chunkCount
         let nextSent = sentSoFar + chunkCount
-        connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
-            guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else {
-                handle.close()
-                return
-            }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self, weak connection] error in
+            guard let self, let connection, self.activeConnections[key] != nil else { return }
             if let error {
-                handle.close()
+                self.activeConnections[key]?.closeFile()
                 self.emitLog(
                     RequestLogEntry(
                         remoteAddress: remoteAddress,
@@ -685,7 +683,6 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             )
             self.streamBody(
                 connection: connection,
-                handle: handle,
                 currentOffset: nextOffset,
                 remaining: nextRemaining,
                 sentSoFar: nextSent,
