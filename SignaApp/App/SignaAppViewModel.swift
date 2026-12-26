@@ -83,7 +83,6 @@ public struct PendingSigningEngine: SignaSigningEngineProtocol {
 
     public func sign(
         _ request: SigningRequest,
-        jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot {
         throw SigningEngineError.engineUnavailable
@@ -951,9 +950,13 @@ public final class SignaAppViewModel {
             try Task.checkCancellation()
             let finished = try await signingEngine.sign(request, jobID: jobID) { [weak self] snapshot in
                 // The initial state and published result are already delivered by this method.
-                guard snapshot.signedIPAURL == nil, snapshot.phase != .unpack || snapshot.fractionCompleted > 0.05 else { return }
+                guard snapshot.signedIPAURL == nil,
+                      snapshot.jobID != jobID || snapshot.phase != .unpack || snapshot.fractionCompleted > 0.05 else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.activeSigningJob?.jobID == jobID,
+                    guard let self, let current = self.activeSigningJob,
+                          current.jobID == jobID || current.jobID == snapshot.jobID,
+                          current.phase.rawValue <= snapshot.phase.rawValue,
+                          current.phase != snapshot.phase || current.fractionCompleted <= snapshot.fractionCompleted,
                           self.activeSigningTask?.isCancelled == false else { return }
                     self.activeSigningJob = snapshot
                 }
@@ -1666,6 +1669,13 @@ private extension CertificateIdentity {
 }
 
 private struct PreviewSigningEngine: SignaSigningEngineProtocol {
+    func sign(
+        _ request: SigningRequest,
+        onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+    ) async throws -> SigningJobSnapshot {
+        try await sign(request, jobID: UUID(), onProgress: onProgress)
+    }
+
     func sign(
         _ request: SigningRequest,
         jobID: UUID,

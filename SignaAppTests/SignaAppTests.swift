@@ -383,6 +383,13 @@ final class SignaAppTests: XCTestCase {
             var cancelledID: UUID?
             init(_ started: XCTestExpectation) { self.started = started }
             func sign(
+                _ request: SigningRequest,
+                onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+            ) async throws -> SigningJobSnapshot {
+                XCTFail("The model should supply a job ID")
+                throw SigningEngineError.engineUnavailable
+            }
+            func sign(
                 _ request: SigningRequest, jobID: UUID,
                 onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
             ) async throws -> SigningJobSnapshot {
@@ -417,6 +424,53 @@ final class SignaAppTests: XCTestCase {
         XCTAssertNil(model.activeSigningJob)
         XCTAssertNil(model.lastBannerError)
         XCTAssertTrue(model.apps.isEmpty)
+    }
+
+    @MainActor
+    func testOriginalSigningProtocolCanSupplyAnEngineOwnedIDWithoutLosingCancellation() async throws {
+        actor LegacyEngine: SignaSigningEngineProtocol {
+            let id = UUID()
+            var cancelledID: UUID?
+            func sign(
+                _ request: SigningRequest,
+                onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+            ) async throws -> SigningJobSnapshot {
+                var progress = SigningJobSnapshot(
+                    jobID: id, appName: request.displayName, bundleIdentifier: request.bundleIdentifier,
+                    version: request.version, fileSizeBytes: 0, phase: .unpack, fractionCompleted: 0.05
+                )
+                onProgress(progress)
+                progress.phase = .prepare
+                progress.fractionCompleted = 0.34
+                onProgress(progress)
+                progress.phase = .sign
+                progress.fractionCompleted = 0.48
+                onProgress(progress)
+                try await Task.sleep(for: .seconds(3))
+                throw SigningEngineError.engineUnavailable
+            }
+            func cancel(jobID: UUID) async { cancelledID = jobID }
+        }
+        let engine = LegacyEngine()
+        let model = SignaAppViewModel(signingEngine: engine, keychainStore: InMemoryKeychainStore())
+        let sample = SignaAppViewModel.preview
+        let app = try XCTUnwrap(sample.apps.first)
+        let request = SigningRequest(
+            app: app, displayName: app.displayName, bundleIdentifier: app.bundleIdentifier, version: app.version,
+            identity: try XCTUnwrap(sample.selectedIdentity), profile: try XCTUnwrap(sample.selectedProfile)
+        )
+        let task = Task { await model.startSigning(request) }
+        let limit = ContinuousClock.now + .seconds(1)
+        while model.activeSigningJob?.phase != .sign && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertEqual(model.activeSigningJob?.phase, .sign)
+        XCTAssertEqual(model.activeSigningJob?.jobID, engine.id)
+        await model.cancelActiveJob()
+        await task.value
+        let cancelled = await engine.cancelledID
+        XCTAssertEqual(cancelled, engine.id)
+        XCTAssertNil(model.activeSigningJob)
     }
 
     @MainActor

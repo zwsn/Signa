@@ -61,6 +61,13 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
 
     public func sign(
         _ request: SigningRequest,
+        onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+    ) async throws -> SigningJobSnapshot {
+        try await sign(request, jobID: UUID(), onProgress: onProgress)
+    }
+
+    public func sign(
+        _ request: SigningRequest,
         jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot {

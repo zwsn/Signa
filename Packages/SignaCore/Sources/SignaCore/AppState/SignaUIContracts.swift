@@ -554,6 +554,11 @@ public enum SigningEngineError: LocalizedError, Equatable {
 public protocol SignaSigningEngineProtocol: Sendable {
     func sign(
         _ request: SigningRequest,
+        onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
+    ) async throws -> SigningJobSnapshot
+
+    func sign(
+        _ request: SigningRequest,
         jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot
@@ -562,10 +567,13 @@ public protocol SignaSigningEngineProtocol: Sendable {
 }
 
 public extension SignaSigningEngineProtocol {
+    /// Existing engines can still supply their own ID. Engines supporting immediate
+    /// cancellation implement this requirement to accept the caller's ID instead.
     func sign(
         _ request: SigningRequest,
+        jobID: UUID,
         onProgress: @escaping @Sendable (SigningJobSnapshot) -> Void
     ) async throws -> SigningJobSnapshot {
-        try await sign(request, jobID: UUID(), onProgress: onProgress)
+        try await sign(request, onProgress: onProgress)
     }
 }
