@@ -112,6 +112,38 @@ final class LoopbackHTTPBoundaryTests: XCTestCase {
         }
     }
 
+    func testOnlyDecimalBytePositionsAndOneRangeFieldAreAccepted() async throws {
+        try sample.write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        for range in ["bytes=+2-5", "bytes=2-+5", "bytes=-+2", "bytes=2 -5", "bytes=2- 5"] {
+            let reply = try request(port, range: range)
+            XCTAssertEqual(reply.status, 416, range)
+            XCTAssertTrue(reply.body.isEmpty, range)
+        }
+
+        let peer = try LoopbackPeer(port: port)
+        try peer.send("GET /app.ipa HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nRange: bytes=1-2\r\nrAnGe: bytes=4-5\r\n\r\n")
+        let duplicate = try peer.receive()
+        XCTAssertEqual(duplicate.status, 416)
+        XCTAssertEqual(duplicate.fields["content-range"], "bytes */64")
+        XCTAssertTrue(duplicate.body.isEmpty)
+    }
+
+    func testDecimalRangesLargerThanInt64ClipWithoutWrappingOrAcceptingGarbage() async throws {
+        try sample.write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        let large = String(repeating: "9", count: 64)
+        let suffix = try request(port, range: "bytes=-\(large)")
+        XCTAssertEqual(suffix.status, 206)
+        XCTAssertEqual(suffix.body, sample)
+        let tail = try request(port, range: "bytes=60-\(large)")
+        XCTAssertEqual(tail.status, 206)
+        XCTAssertEqual(tail.fields["content-range"], "bytes 60-63/64")
+        XCTAssertEqual(tail.body, sample.suffix(4))
+        XCTAssertEqual(try request(port, range: "bytes=\(large)-").status, 416)
+        XCTAssertEqual(try request(port, range: "bytes=0-\(large)x").status, 416)
+    }
+
     func testHEADReturnsGETHeadersWithoutBodyOnTheWireIncluding404() async throws {
         try sample.write(to: file)
         let port = try await server.start(servingFileAt: file)
