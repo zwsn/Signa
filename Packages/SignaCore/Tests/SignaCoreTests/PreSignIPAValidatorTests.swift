@@ -228,4 +228,188 @@ final class PreSignIPAValidatorTests: XCTestCase {
             try PreSignIPAValidator.validate(appBundleURL: decApp, injectedDylibURLs: [x86Dylib])
         }
     }
+
+    private func fixtureRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    private func mixedArchitectureBinary() -> Data {
+        makeFatMachO(slices: [
+            (0x0100_0007, makeMachO(cpuType: 0x0100_0007, platform: 7, cryptID: 0)),
+            (0x0100_000C, makeMachO(cryptID: 1)),
+        ])
+    }
+
+    func testDeviceSliceCannotBeReplacedByAPlainIntelOrSimulatorSlice() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: mixedArchitectureBinary())
+        let file = app.appendingPathComponent("Demo")
+        let slices = try PreSignIPAValidator.inspectMachOSlices(at: file)
+        XCTAssertEqual(slices.map(\.isArm64), [false, true])
+        XCTAssertEqual(slices.map(\.isEncrypted), [false, true])
+        assertThrowsIssue(.encryptedBinary(binaryPaths: ["Demo"])) {
+            try PreSignIPAValidator.validate(appBundleURL: app)
+        }
+
+        try makeMachO(platform: 7).write(to: file)
+        assertThrowsIssue(.simulatorBinary) { try PreSignIPAValidator.validate(appBundleURL: app) }
+    }
+
+    func testEncryptedEmbeddedSlicesReportedInStableOrder() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let paths = ["Frameworks/Kit.framework/Actual", "Frameworks/Other.dylib",
+                     "PlugIns/One.appex/One", "Extensions/Two.appex/Two"]
+        for path in paths.reversed() {
+            let url = app.appendingPathComponent(path)
+            let folder = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if url.pathExtension != "dylib" {
+                let info = ["CFBundleIdentifier": "example.demo." + url.lastPathComponent,
+                            "CFBundleExecutable": url.lastPathComponent]
+                try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+                    .write(to: folder.appendingPathComponent("Info.plist"))
+            }
+            try mixedArchitectureBinary().write(to: url)
+        }
+        assertThrowsIssue(.encryptedBinary(binaryPaths: paths)) {
+            try PreSignIPAValidator.validate(appBundleURL: app)
+        }
+        let entries = try AppexInspector.inspectAppBundle(at: app)
+        XCTAssertEqual(entries.map(\.relativePath), ["Extensions/Two.appex", "PlugIns/One.appex"])
+        XCTAssertEqual(entries.map(\.displayName), ["Two", "One"])
+        XCTAssertEqual(entries.map(\.kind), [.other, .other])
+    }
+
+    func testMalformedMachOHeadersAndCommandTablesFailBeforeSigning() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root)
+        let url = app.appendingPathComponent("Demo")
+        let valid = makeMachO(cryptID: 1)
+        func replacing(_ position: Int, with value: UInt32) -> Data {
+            var data = valid
+            var word = Data()
+            appendU32LE(value, to: &word)
+            data.replaceSubrange(position..<(position + 4), with: word)
+            return data
+        }
+        var shortBuild = Data(replacing(36, with: 8).prefix(40))
+        shortBuild[16] = 1
+        shortBuild[20] = 8
+        var shortEncryption = Data(replacing(60, with: 8).prefix(64))
+        shortEncryption[20] = 32
+        let invalid = [Data(), Data(valid.prefix(7)), Data(valid.prefix(31)), Data(valid.dropLast()),
+                       replacing(16, with: .max), replacing(20, with: .max),
+                       replacing(36, with: 0), replacing(36, with: .max),
+                       replacing(16, with: 1), replacing(52, with: .max), shortBuild, shortEncryption]
+        for (index, data) in invalid.enumerated() {
+            try data.write(to: url)
+            XCTAssertThrowsError(try PreSignIPAValidator.inspectMachOSlices(at: url), "Malformed case \(index)") {
+                XCTAssertEqual($0 as? MachOError, .truncated)
+            }
+            assertThrowsIssue(.invalidExecutable(fileName: "Demo")) {
+                try PreSignIPAValidator.validate(appBundleURL: app)
+            }
+        }
+    }
+
+    func testExecutableAndInfoMustStayInsideTheBundle() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        for (name, issue) in [("Demo", PreSignValidationIssue.missingExecutable(expectedName: "Demo")),
+                              ("Info.plist", .missingInfoPlist)] {
+            let file = app.appendingPathComponent(name)
+            let outside = root.appendingPathComponent(name)
+            try FileManager.default.moveItem(at: file, to: outside)
+            try FileManager.default.createSymbolicLink(at: file, withDestinationURL: outside)
+            assertThrowsIssue(issue) { try PreSignIPAValidator.validate(appBundleURL: app) }
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(at: outside, to: file)
+        }
+        XCTAssertNoThrow(try PreSignIPAValidator.validate(appBundleURL: app))
+    }
+
+    func testEmbeddedContainersCannotRedirectPreflightOutsideTheApp() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let external = root.appendingPathComponent("External", isDirectory: true)
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+        for folder in ["Frameworks", "PlugIns", "Extensions"] {
+            let link = app.appendingPathComponent(folder)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
+            assertThrowsIssue(.invalidAppBundle) { try PreSignIPAValidator.validate(appBundleURL: app) }
+            try FileManager.default.removeItem(at: link)
+        }
+    }
+
+    func testFrameworkCanLinkToAnExecutableInsideItsOwnVersionsDirectory() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let framework = app.appendingPathComponent("Frameworks/Kit.framework", isDirectory: true)
+        let file = framework.appendingPathComponent("Versions/A/Kit")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: framework.appendingPathComponent("Kit").path, withDestinationPath: "Versions/A/Kit"
+        )
+        try makeMachO().write(to: file)
+        XCTAssertNoThrow(try PreSignIPAValidator.validate(appBundleURL: app))
+        try mixedArchitectureBinary().write(to: file)
+        assertThrowsIssue(.encryptedBinary(binaryPaths: ["Frameworks/Kit.framework/Kit"])) {
+            try PreSignIPAValidator.validate(appBundleURL: app)
+        }
+    }
+
+    func testEmbeddedExecutableMustNotResolveOutsideItsBundle() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let external = root.appendingPathComponent("Other")
+        try makeMachO().write(to: external)
+        for path in ["Frameworks/Code.framework", "PlugIns/Widget.appex"] {
+            let folder = app.appendingPathComponent(path, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": "example.demo.code", "CFBundleExecutable": "Code"]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: folder.appendingPathComponent("Info.plist"))
+            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Code"), withDestinationURL: external)
+            assertThrowsIssue(.invalidAppBundle) { try PreSignIPAValidator.validate(appBundleURL: app) }
+            try FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    func testInjectedLibraryErrorsAreSpecificToTheRejectedInput() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let url = root.appendingPathComponent("Candidate.dylib")
+        let cases: [(Data?, PreSignValidationIssue.DylibIssue)] = [
+            (nil, .unreadable), (Data("plain text".utf8), .invalidMachO),
+            (Data(), .invalidMachO), (makeMachO(platform: 7), .simulatorBinary),
+            (mixedArchitectureBinary(), .encrypted),
+        ]
+        for (data, reason) in cases {
+            try data?.write(to: url)
+            assertThrowsIssue(.invalidInjectedDylib(fileName: url.lastPathComponent, detail: reason)) {
+                try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: [url])
+            }
+        }
+    }
+
+    func testInjectedLibraryBasenamesMustBeUniqueIgnoringCase() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+        let urls = try ["one/Example.dylib", "two/EXAMPLE.DYLIB", "two/Other.dylib"].map { path in
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try makeMachO().write(to: url)
+            return url
+        }
+        XCTAssertNoThrow(try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: [urls[0], urls[2]]))
+        for pair in [[urls[0], urls[1]], [urls[1], urls[0]], [urls[0], urls[0]]] {
+            assertThrowsIssue(.invalidInjectedDylib(fileName: pair[1].lastPathComponent, detail: .duplicateFilename)) {
+                try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: pair)
+            }
+        }
+    }
 }

@@ -134,6 +134,26 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         )
     }
 
+    func testInspectionErrorIsNotEvidenceThatAllExtensionsWereRemoved() throws {
+        let cert = TestFixtures.makeSyntheticCertDER()
+        let profile = try TestFixtures.wrapCMS(plist: TestFixtures.makeProfilePlist(
+            appID: "DEMO7K2Q9X.*", certs: [cert], entitlements: [:]
+        ))
+        let app = try createMockApp(profileCMS: profile)
+        defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(
+            at: app.appendingPathComponent("PlugIns/Incomplete.appex"), withIntermediateDirectories: true
+        )
+        let report = SignatureIntegrityVerifier.verify(
+            appBundleURL: app, signingCertSHA1: nil,
+            signingCertSHA256: HexEncoding.lowercaseHex(SHA256.hash(data: cert)), expectedTeamID: nil
+        )
+        XCTAssertFalse(report.isVerified)
+        guard case .failed = report.check(for: .extensionsIntegrity)?.outcome else {
+            return XCTFail("Inspection failed; this bundle is not extension-free")
+        }
+    }
+
     func testIntegrityVerifierValidAndFailureModes() throws {
         let certDER = TestFixtures.makeSyntheticCertDER()
         let certSHA256 = HexEncoding.lowercaseHex(SHA256.hash(data: certDER))
