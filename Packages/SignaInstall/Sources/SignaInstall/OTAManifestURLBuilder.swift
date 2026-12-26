@@ -96,6 +96,13 @@ public enum OTAManifestURLBuilder {
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
 
+    private static func isASCIIAlphanumeric(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 48...57, 65...90, 97...122: true
+        default: false
+        }
+    }
+
     public static func buildLoopbackPackageURL(
         host: LoopbackHost,
         port: UInt16,
@@ -110,6 +117,9 @@ public enum OTAManifestURLBuilder {
         guard let url = URL(string: "http://\(host.rawValue):\(port)\(packagePath)") else {
             throw OTAManifestError.failedToEncodeURL
         }
+        guard url.fragment == nil, url.absoluteString.utf16.count <= 2048 else {
+            throw OTAManifestError.invalidMetadata("url")
+        }
         return url
     }
 
@@ -122,15 +132,24 @@ public enum OTAManifestURLBuilder {
         }
 
         let trimmedBundleId = request.bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBundleId.isEmpty else {
+        // Match the manifest worker's ASCII identifiers and JavaScript UTF-16 limits.
+        guard (2...255).contains(trimmedBundleId.utf8.count),
+              let first = trimmedBundleId.utf8.first, isASCIIAlphanumeric(first),
+              trimmedBundleId.utf8.allSatisfy({ isASCIIAlphanumeric($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }),
+              !trimmedBundleId.contains(".."), !trimmedBundleId.hasSuffix(".") else {
             throw OTAManifestError.invalidMetadata("bundleId")
         }
         let trimmedTitle = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty else {
+        guard (1...120).contains(trimmedTitle.utf16.count),
+              trimmedTitle.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x7f }) else {
             throw OTAManifestError.invalidMetadata("title")
         }
         let trimmedVersion = request.version.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveVersion = trimmedVersion.isEmpty ? "1.0" : trimmedVersion
+        guard effectiveVersion.utf8.count <= 64,
+              effectiveVersion.utf8.allSatisfy({ isASCIIAlphanumeric($0) || "._+-".utf8.contains($0) }) else {
+            throw OTAManifestError.invalidMetadata("version")
+        }
 
         let packageURL = try buildLoopbackPackageURL(
             host: request.loopbackHost,
@@ -147,27 +166,23 @@ public enum OTAManifestURLBuilder {
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         components.path = basePath.isEmpty ? "/manifest.plist" : "/\(basePath)/manifest.plist"
 
-        var items: [URLQueryItem] = [
-            URLQueryItem(name: "url", value: packageURL.absoluteString),
-            URLQueryItem(name: "bundleId", value: trimmedBundleId),
-            URLQueryItem(name: "version", value: effectiveVersion),
-            URLQueryItem(name: "title", value: trimmedTitle),
-        ]
-        if let iconURL = request.iconURL {
-            items.append(URLQueryItem(name: "iconUrl", value: iconURL.absoluteString))
-        }
-        components.queryItems = items
-
-        // Force strict encoding of reserved characters inside query values so `manifest.plist` URL stays unambiguous.
-        let encodedQuery = items.compactMap { item -> String? in
-            guard let encodedName = item.name.addingPercentEncoding(withAllowedCharacters: strictQueryValueAllowed),
-                  let encodedValue = (item.value ?? "").addingPercentEncoding(withAllowedCharacters: strictQueryValueAllowed)
-            else {
-                return nil
+        // Encode each value just once. The fixed query names are already unreserved.
+        func encode(_ value: String) throws -> String {
+            guard let encoded = value.addingPercentEncoding(withAllowedCharacters: strictQueryValueAllowed) else {
+                throw OTAManifestError.failedToEncodeURL
             }
-            return "\(encodedName)=\(encodedValue)"
-        }.joined(separator: "&")
-        components.percentEncodedQuery = encodedQuery
+            return encoded
+        }
+        var query = "url=\(try encode(packageURL.absoluteString))&bundleId=\(trimmedBundleId)"
+        query += "&version=\(try encode(effectiveVersion))&title=\(try encode(trimmedTitle))"
+        if let icon = request.iconURL {
+            guard icon.scheme?.lowercased() == "https", let host = icon.host, !host.isEmpty,
+                  icon.user == nil, icon.password == nil, icon.absoluteString.utf16.count <= 1024 else {
+                throw OTAManifestError.invalidMetadata("iconUrl")
+            }
+            query += "&iconUrl=\(try encode(icon.absoluteString))"
+        }
+        components.percentEncodedQuery = query
 
         guard let manifestURL = components.url else {
             throw OTAManifestError.failedToEncodeURL

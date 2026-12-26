@@ -102,6 +102,35 @@ final class SignaInstallTests: XCTestCase {
         XCTAssertFalse(raw.dropFirst("itms-services://?action=download-manifest&url=".count).contains("?"))
     }
 
+    func testWorkerMetadataBoundariesAndEncoding() throws {
+        let valid = OTAManifestRequest(
+            workerBaseURL: URL(string: "https://worker.example")!, loopbackHost: .ipv4, port: 1234,
+            bundleId: String(repeating: "a", count: 255), version: "1+2_3-4.5", title: String(repeating: "👋", count: 60)
+        )
+        let url = try OTAManifestURLBuilder.buildManifestURL(valid)
+        XCTAssertTrue(url.absoluteString.contains("version=1%2B2_3-4.5"))
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(items.first { $0.name == "title" }?.value, valid.title)
+        func reject(_ field: String, _ modify: (inout OTAManifestRequest) -> Void) {
+            var invalid = valid
+            modify(&invalid)
+            XCTAssertThrowsError(try OTAManifestURLBuilder.buildManifestURL(invalid)) {
+                XCTAssertEqual($0 as? OTAManifestError, .invalidMetadata(field))
+            }
+        }
+        for id in ["a", ".bad", "no_underscore", "two..dots", "final.", "ä.b", valid.bundleId + "a"] {
+            reject("bundleId") { $0.bundleId = id }
+        }
+        reject("version") { $0.version = "1 beta" }
+        reject("version") { $0.version = String(repeating: "1", count: 65) }
+        reject("title") { $0.title += "!" }
+        reject("title") { $0.title = "A\nB" }
+        reject("iconUrl") { $0.iconURL = URL(string: "http://images.example/icon") }
+        reject("iconUrl") { $0.iconURL = URL(string: "https://images.example/" + String(repeating: "i", count: 1024)) }
+        reject("url") { $0.packagePath = "/demo.ipa#fragment" }
+        reject("url") { $0.packagePath = "/" + String(repeating: "p", count: 2048) }
+    }
+
     func testRejectsInsecureWorkerURL() throws {
         let insecure = try XCTUnwrap(URL(string: "http://example.workers.dev"))
         XCTAssertThrowsError(
