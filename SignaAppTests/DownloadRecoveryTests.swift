@@ -383,6 +383,7 @@ extension SignaAppTests {
         let (model, manager) = fixture.launch()
         let finished = expectation(description: "persisted recovery before background completion")
         manager.registerBackgroundCompletionHandler(identifier: BackgroundIPADownloadManager.identifier) {
+            XCTAssertTrue(Thread.isMainThread)
             let restored = try? fixture.store.load(keychainStore: InMemoryKeychainStore())
             XCTAssertEqual(restored?.apps.map(\.id), [ticket.id])
             XCTAssertFalse(FileManager.default.fileExists(atPath: ticket.ticketURL.path))

@@ -406,7 +406,7 @@ public final class SignaAppViewModel {
         }
         manager.onFinishEvents = { [weak self] completion in
             guard let store = self?.stateStore else { completion(); return }
-            store.flush(completion: completion)
+            store.flush { completion() }
         }
     }
 

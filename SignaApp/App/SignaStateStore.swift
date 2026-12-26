@@ -207,11 +207,11 @@ final class SignaStateStore: @unchecked Sendable {
     }
 
     /// Finish a background session after pending writes, without blocking the main thread.
-    func flush(completion: @escaping () -> Void) {
+    func flush(completion: @escaping @MainActor @Sendable () -> Void) {
         cancelScheduledWrite()
         ioQueue.async {
             self.drainPendingSnapshot()
-            DispatchQueue.main.async { completion() }
+            DispatchQueue.main.async(execute: completion)
         }
     }
 
