@@ -361,8 +361,18 @@ final class SignaSourcesTests: XCTestCase {
         let probe = FeedRequests()
         let model = probe.model(count: 0)
         let url = probe.source(0).feedURL
-        let pending = PendingSourceAdd(feedURL: url, hostname: "feed.example", status: .failed("offline"))
-        model.pendingSourceAdds = [pending]
+        let offline = URLError(.notConnectedToInternet)
+        probe.reply = .failure(offline)
+        let original = try model.addSource(rawURL: url.absoluteString)
+        let failed = XCTestExpectation(description: "pending row failed offline")
+        _ = withObservationTracking { model.pendingSourceAdds } onChange: { failed.fulfill() }
+        let failure = await XCTWaiter.fulfillment(of: [failed], timeout: 3)
+        XCTAssertEqual(failure, .completed)
+        let pending = try XCTUnwrap(model.pendingSourceAdds.first)
+        XCTAssertEqual(pending.status, .failed(offline.localizedDescription))
+        XCTAssertEqual(original, .started(pendingID: pending.id))
+        XCTAssertTrue(model.sources.isEmpty)
+        probe.reply = .success(FeedRequests.data)
         let retry = try model.addSource(rawURL: url.absoluteString)
         XCTAssertEqual(retry, .started(pendingID: pending.id))
         XCTAssertEqual(model.pendingSourceAdds.first?.status, .adding)
@@ -371,7 +381,7 @@ final class SignaSourcesTests: XCTestCase {
         _ = withObservationTracking { model.pendingSourceAdds } onChange: { completed.fulfill() }
         let result = await XCTWaiter.fulfillment(of: [completed], timeout: 3)
         XCTAssertEqual(result, .completed)
-        XCTAssertEqual(probe.requests, [url])
+        XCTAssertEqual(probe.requests, [url, url])
         XCTAssertEqual(model.sources.map(\.feedURL), [url])
         XCTAssertTrue(model.pendingSourceAdds.isEmpty)
     }

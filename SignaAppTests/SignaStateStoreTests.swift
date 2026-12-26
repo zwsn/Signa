@@ -170,6 +170,63 @@ final class SignaStateStoreTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOfflineRelaunchPreservesCachedFeedAndSignedVerificationDetailsInV3() async throws {
+        let feedURL = try XCTUnwrap(URL(string: "https://feed.example/apps"))
+        let data = Data("""
+        {"name":"Saved","apps":[
+            {"name":"Reader","bundleIdentifier":"org.example.reader","version":"2","downloadURL":"https://cdn.example/r.ipa"}
+        ],"dylibs":[{"name":"Helper","downloadURL":"https://cdn.example/helper.dylib"},{"name":"Incomplete"}],
+        "featuredApps":["org.example.reader"],"news":[{"title":"Update","identifier":"update"}]}
+        """.utf8)
+        let feed = try UniversalSourceParser.parse(data: data, sourceURL: feedURL)
+        guard case .partial(1, _) = feed.compatibility else { return XCTFail("Expected a partially usable feed") }
+        XCTAssertEqual(feed.dylibs.count, 1)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let source = SubscribedSource(
+            feedURL: feedURL, hostname: feed.sourceHostname, name: feed.name, lastRefreshedAt: date, feed: feed
+        )
+        let outcomes: [VerificationCheckOutcome] = [
+            .passed(detail: "OK"), .failed(reason: "Mismatch", repair: "Retry"), .unknown(reason: "Offline"), .notRun,
+        ]
+        let report = VerificationReport(checks: VerificationCheckKind.allCases.enumerated().map { index, kind in
+            VerificationCheck(kind: kind, outcome: outcomes[index % outcomes.count])
+        })
+        let signed = documents.appendingPathComponent("Signed/Reader.ipa")
+        try FileManager.default.createDirectory(at: signed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: signed)
+        let item = ImportedAppItem(
+            displayName: "Reader", bundleIdentifier: SigningFixture.bundle, version: "1", fileSizeBytes: 1,
+            ipaURL: signed, extensions: SigningFixture.app(extensions: [SigningFixture.bundle + ".widget"]).extensions,
+            isSigned: true, signedDate: date, sourceHostname: feed.sourceHostname, sourceURL: feedURL,
+            sourceVersion: "2", lastVerificationReport: report
+        )
+        var identity = SigningFixture.identity([])
+        identity.materialGeneration = UUID()
+        try keys.saveSecret(Data([1]), account: "\(identity.materialKey).p12")
+        let writer = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: makeStore())
+        writer.identities = [identity]
+        writer.apps = [item]
+        writer.sources = [source]
+        writer.flushPersistence()
+        XCTAssertEqual(try readJSON()["schemaVersion"] as? Int, 3)
+
+        let offline = SignaAppViewModel(
+            signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: makeStore(),
+            sourceDataLoader: { _ in throw URLError(.notConnectedToInternet) }
+        )
+        await offline.refreshSourcesOnLaunchIfNeeded()
+        XCTAssertEqual(offline.sources, [source])
+        XCTAssertEqual(offline.apps, [item])
+        XCTAssertEqual(offline.apps.first?.lastVerificationReport?.isVerified, false)
+        offline.languagePreference = .arabic
+        offline.flushPersistence()
+        let after = try XCTUnwrap(makeStore().load(keychainStore: keys))
+        XCTAssertEqual(after.sources, [source])
+        XCTAssertEqual(after.apps, [item])
+        XCTAssertEqual(after.identities.first?.materialGeneration, identity.materialGeneration)
+    }
+
     func testLegacyDefaultWorkerIsNotRestoredAsAnOverrideAndEmptyStateDoesNotSkipOnboarding() throws {
         var legacy = legacyState(version: 1)
         legacy["manifestWorkerURLString"] = " \(SignaDefaults.manifestWorkerURL)\n"
