@@ -2,6 +2,42 @@ import XCTest
 @testable import SignaInstall
 
 final class SignaInstallTests: XCTestCase {
+    func testConcurrentServerStartsAlwaysResolveAndAllowRestart() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1, 2, 3]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let server = LoopbackHTTPServer()
+        defer { server.stop() }
+        let finished = expectation(description: "all replaced listeners resumed")
+        finished.expectedFulfillmentCount = 16
+        for index in 0..<16 {
+            Task {
+                defer { finished.fulfill() }
+                do {
+                    _ = try await server.start(servingFileAt: file, routePath: "/\(index).ipa")
+                } catch is CancellationError {
+                    // A later start or stop won.
+                } catch {
+                    XCTFail("Unexpected listener result: \(error)")
+                }
+            }
+        }
+        await fulfillment(of: [finished], timeout: 5)
+        server.stop()
+        XCTAssertNil(server.boundPort)
+        let port = try await server.start(servingFileAt: file)
+        XCTAssertEqual(server.boundPort, port)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await server.start(servingFileAt: file)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled start replaced the current listener")
+        } catch is CancellationError {}
+        XCTAssertEqual(server.boundPort, port)
+    }
+
     func testManifestURLBuilderFormatsAllLoopbackHosts() throws {
         let base = try XCTUnwrap(URL(string: "https://example.workers.dev"))
 

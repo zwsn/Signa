@@ -219,7 +219,7 @@ public final class SignaAppViewModel {
     private let stateStore: SignaStateStore?
     private var isRestoringState = false
     private var didTriggerLaunchSourceRefresh = false
-    private let loopbackServer = LoopbackHTTPServer()
+    private var loopbackServer: LoopbackHTTPServer?
     private let liveActivityController = SignaLiveActivityController()
     private let deviceUDIDBox: LockedStringBox
     private var activeSigningTask: Task<Void, Never>?
@@ -405,14 +405,14 @@ public final class SignaAppViewModel {
         failedDownloadName: String? = nil
     ) {
         // Priority 1: Active signing or local OTA install job
-        if let job = activeSigningJob {
+        if let job = activeSigningJob, job.phase != .install || isServingLocalOTA {
             downloadActivityID = nil
             liveActivityController.sync(with: job)
             return
         }
 
         // Priority 2: Active Sources download
-        if let dl = activeDownloads.values.sorted(by: { $0.key < $1.key }).first {
+        if let dl = activeDownloads.values.min(by: { $0.key < $1.key }) {
             let activityID = downloadActivityID ?? UUID()
             downloadActivityID = activityID
             let state = SignaLiveActivityState(
@@ -1154,6 +1154,7 @@ public final class SignaAppViewModel {
 
     public func startSigning(_ request: SigningRequest) async {
         guard !isSigningInProgress, !Task.isCancelled else { return }
+        if loopbackServer != nil { stopLocalServer() }
         lastBannerError = nil
         let jobID = UUID()
         activeSigningJob = SigningJobSnapshot(
@@ -1283,14 +1284,18 @@ public final class SignaAppViewModel {
             throw OTAManifestError.insecureWorkerURL
         }
 
-        let routePath = "/\(UUID().uuidString.lowercased())/app.ipa"
+        try Task.checkCancellation()
+        guard !isSigningInProgress else { throw LocalOTAInstallError.signingInProgress }
         stopLocalServer()
         otaRequestLogs.removeAll()
         let sessionToken = UUID()
+        let routePath = "/\(sessionToken.uuidString.lowercased())/app.ipa"
         otaSessionToken = sessionToken
+        let server = LoopbackHTTPServer()
+        loopbackServer = server
 
         do {
-            let port = try await loopbackServer.start(
+            let port = try await server.start(
                 servingFileAt: ipaURL,
                 routePath: routePath,
                 onLog: { [weak self] entry in
@@ -1315,7 +1320,7 @@ public final class SignaAppViewModel {
                 }
             )
 
-            beginOTABackgroundTask()
+            guard otaSessionToken == sessionToken, !Task.isCancelled else { throw CancellationError() }
             let manifestURL = try OTAManifestURLBuilder.buildManifestURL(
                 OTAManifestRequest(
                     workerBaseURL: workerURL,
@@ -1328,16 +1333,18 @@ public final class SignaAppViewModel {
                 )
             )
             let itmsURL = try OTAManifestURLBuilder.buildITMSServicesURL(manifestURL: manifestURL)
+            beginOTABackgroundTask(sessionToken: sessionToken)
             isServingLocalOTA = true
             lastOTAInstallURL = itmsURL
-            if activeSigningJob?.signedIPAURL == ipaURL {
-                activeSigningJob?.phase = .install
-                activeSigningJob?.fractionCompleted = 1.0
-                activeSigningJob?.canCancel = false
-                activeSigningJob?.transportUsed = .localZeroUpload
-                activeSigningJob?.sentToiOS = false
-                activeSigningJob?.bytesTransferred = 0
-                activeSigningJob?.errorMessage = nil
+            if var job = activeSigningJob, job.signedIPAURL == ipaURL {
+                job.phase = .install
+                job.fractionCompleted = 1.0
+                job.canCancel = false
+                job.transportUsed = .localZeroUpload
+                job.sentToiOS = false
+                job.bytesTransferred = 0
+                job.errorMessage = nil
+                activeSigningJob = job
             }
             otaTimeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(Self.localOTAHostingTimeoutSeconds))
@@ -1346,7 +1353,11 @@ public final class SignaAppViewModel {
             }
             return itmsURL
         } catch {
-            stopLocalServer()
+            if otaSessionToken == sessionToken {
+                stopLocalServer()
+            } else {
+                server.stop()
+            }
             throw error
         }
     }
@@ -1370,8 +1381,9 @@ public final class SignaAppViewModel {
             title: app.displayName,
             loopbackHost: loopbackHost
         )
+        guard lastOTAInstallURL == itmsURL else { throw CancellationError() }
         if activeSigningJob?.signedIPAURL == app.ipaURL {
-            activeSigningJob?.verificationReport = report
+            if activeSigningJob?.verificationReport != report { activeSigningJob?.verificationReport = report }
         } else {
             activeSigningJob = SigningJobSnapshot(
                 appName: app.displayName,
@@ -1393,27 +1405,31 @@ public final class SignaAppViewModel {
     }
 
     public func markInstallHandedOffToiOS() {
+        guard isServingLocalOTA, activeSigningJob?.phase == .install else { return }
         activeSigningJob?.sentToiOS = true
     }
 
     public func stopLocalServer() {
+        guard let server = loopbackServer else { return }
+        loopbackServer = nil
         otaTimeoutTask?.cancel()
         otaTimeoutTask = nil
         otaSessionToken = nil
-        loopbackServer.stop()
-        endOTABackgroundTask()
+        server.stop()
+        if isServingLocalOTA { endOTABackgroundTask() }
         isServingLocalOTA = false
         lastOTAInstallURL = nil
-        liveActivityController.endImmediately()
+        if activeSigningJob?.phase == .install { syncLiveActivity() }
     }
 
-    private func beginOTABackgroundTask() {
+    private func beginOTABackgroundTask(sessionToken: UUID) {
         #if canImport(UIKit)
         endOTABackgroundTask()
         UIApplication.shared.isIdleTimerDisabled = true
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "SignaLocalOTA") { [weak self] in
             Task { @MainActor [weak self] in
-                self?.stopLocalServer()
+                guard let self, self.otaSessionToken == sessionToken else { return }
+                self.stopLocalServer()
             }
         }
         #endif

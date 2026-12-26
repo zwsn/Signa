@@ -55,27 +55,6 @@ public struct RequestLogEntry: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Zero-dependency `Network.framework` loopback HTTP/1.1 file server supporting `HEAD`, `GET`, and `Range` (`206`).
-private final class PortContinuationGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<UInt16, Error>?
-
-    init(_ continuation: CheckedContinuation<UInt16, Error>) {
-        self.continuation = continuation
-    }
-
-    func resume(with result: Result<UInt16, Error>) {
-        let target: CheckedContinuation<UInt16, Error>? = {
-            lock.lock()
-            defer { lock.unlock() }
-            let existing = continuation
-            continuation = nil
-            return existing
-        }()
-        target?.resume(with: result)
-    }
-}
-
 private final class SendableFileHandle: @unchecked Sendable {
     let rawHandle: FileHandle
 
@@ -92,12 +71,16 @@ private final class SendableFileHandle: @unchecked Sendable {
     }
 }
 
+/// Network.framework loopback file server supporting HEAD, GET and Range.
 public final class LoopbackHTTPServer: @unchecked Sendable {
     private static let maxHeaderBytes = 16 * 1024
     private static let streamChunkBytes = 256 * 1024
 
     private let queue = DispatchQueue(label: "org.signa.loopback-http-server")
+    private let queueKey = DispatchSpecificKey<Void>()
     private var listener: NWListener?
+    private var pendingStart: CheckedContinuation<UInt16, Error>?
+    private var readyPort: UInt16?
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var fileURL: URL?
     private var fileSize: Int64 = 0
@@ -108,9 +91,17 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private var lastReportedBytes: Int64 = 0
     private var lastProgressReportUptimeNanos: UInt64 = 0
 
-    public private(set) var boundPort: UInt16?
+    public var boundPort: UInt16? { onQueue { readyPort } }
 
-    public init() {}
+    public init() {
+        queue.setSpecific(key: queueKey, value: ())
+    }
+
+    // stop() can also be called by an onLog/onProgress callback on this queue.
+    private func onQueue<T>(_ body: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: queueKey) != nil { return body() }
+        return queue.sync(execute: body)
+    }
 
     deinit {
         stop()
@@ -131,7 +122,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
 
-        stop()
+        try Task.checkCancellation()
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
@@ -145,62 +136,78 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
             throw LoopbackServerError.listenerFailed(error.localizedDescription)
         }
 
-        self.fileURL = fileURL
-        self.fileSize = size
-        self.routePath = routePath
-        self.onLog = onLog
-        self.onProgress = onProgress
-        self.deliveredRanges.removeAll()
-        self.lastReportedBytes = 0
-        self.lastProgressReportUptimeNanos = 0
-        self.listener = listener
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let gate = PortContinuationGate(continuation)
-
-            listener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    if let port = listener.port?.rawValue, port >= 1024 {
-                        self.boundPort = port
-                        gate.resume(with: .success(port))
-                    } else if let port = listener.port?.rawValue {
-                        self.boundPort = port
-                        gate.resume(with: .success(port))
-                    } else {
-                        gate.resume(with: .failure(LoopbackServerError.listenerFailed("Listener ready without bound port")))
+        return try await withTaskCancellationHandler {
+            let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+                onQueue {
+                    guard !Task.isCancelled else {
+                        continuation.resume(throwing: CancellationError())
+                        return
                     }
-                case .failed(let error):
-                    self.stopInternal()
-                    gate.resume(with: .failure(LoopbackServerError.listenerFailed(error.localizedDescription)))
-                case .cancelled:
-                    gate.resume(with: .failure(LoopbackServerError.listenerFailed("Listener cancelled before becoming ready")))
-                default:
-                    break
+                    stopInternal()
+                    self.fileURL = fileURL
+                    self.fileSize = size
+                    self.routePath = routePath
+                    self.onLog = onLog
+                    self.onProgress = onProgress
+                    self.listener = listener
+                    pendingStart = continuation
+
+                    listener.stateUpdateHandler = { [weak self, weak listener] state in
+                        guard let self, let listener, self.listener === listener else { return }
+                        switch state {
+                        case .ready:
+                            guard let port = listener.port?.rawValue else {
+                                self.stopInternal(error: LoopbackServerError.listenerFailed("Missing bound port"))
+                                return
+                            }
+                            self.readyPort = port
+                            let pending = self.pendingStart
+                            self.pendingStart = nil
+                            pending?.resume(returning: port)
+                        case .failed(let error), .waiting(let error):
+                            self.stopInternal(error: LoopbackServerError.listenerFailed(error.localizedDescription))
+                        case .cancelled:
+                            self.stopInternal()
+                        default:
+                            break
+                        }
+                    }
+                    listener.newConnectionHandler = { [weak self, weak listener] connection in
+                        guard let self, let listener, self.listener === listener else {
+                            connection.cancel()
+                            return
+                        }
+                        self.handleNewConnection(connection)
+                    }
+                    listener.start(queue: queue)
                 }
             }
-
-            listener.newConnectionHandler = { [weak self] connection in
-                self?.handleNewConnection(connection)
+            try Task.checkCancellation()
+            return port
+        } onCancel: {
+            self.queue.async { [weak self] in
+                guard let self, self.listener === listener else { return }
+                self.stopInternal()
             }
-
-            listener.start(queue: self.queue)
         }
     }
 
     public func stop() {
-        queue.sync {
-            stopInternal()
-        }
+        onQueue { stopInternal() }
     }
 
-    private func stopInternal() {
+    private func stopInternal(error: Error = CancellationError()) {
+        let pending = pendingStart
+        pendingStart = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
-        boundPort = nil
+        readyPort = nil
+        fileURL = nil
+        onLog = nil
+        onProgress = nil
+        pending?.resume(throwing: error)
         for (_, connection) in activeConnections {
             connection.cancel()
         }
@@ -244,7 +251,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
 
     private func receiveRequestHeaders(connection: NWConnection, buffer: Data, remoteAddress: String) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
-            guard let self else { return }
+            guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else { return }
             if let error {
                 self.emitLog(
                     RequestLogEntry(
@@ -482,7 +489,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
 
         let finalStatusCode = statusCode
         connection.send(content: Data(responseHeader.utf8), completion: .contentProcessed { [weak self] error in
-            guard let self else {
+            guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else {
                 handle.close()
                 return
             }
@@ -598,7 +605,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         let nextRemaining = remaining - chunkCount
         let nextSent = sentSoFar + chunkCount
         connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
-            guard let self else {
+            guard let self, self.activeConnections[ObjectIdentifier(connection)] === connection else {
                 handle.close()
                 return
             }

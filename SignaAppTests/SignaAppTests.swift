@@ -118,6 +118,30 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testReplacingLocalInstallKeepsOnlyLastSession() async throws {
+        let root = try temporaryDirectory()
+        let url = root.appendingPathComponent("sample.ipa")
+        try Data([1, 2, 3]).write(to: url)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.customManifestWorkerURLString = "https://worker.example"
+        defer { model.stopLocalServer() }
+        let first = Task { @MainActor in
+            try await model.prepareLocalOTAInstall(ipaURL: url, bundleIdentifier: "demo.first", version: "1", title: "First")
+        }
+        let second = Task { @MainActor in
+            try await model.prepareLocalOTAInstall(ipaURL: url, bundleIdentifier: "demo.second", version: "1", title: "Second")
+        }
+        _ = await first.result
+        let installed = try await second.value
+        XCTAssertEqual(model.lastOTAInstallURL, installed)
+        XCTAssertTrue(model.isServingLocalOTA)
+        model.stopLocalServer()
+        model.stopLocalServer()
+        XCTAssertNil(model.lastOTAInstallURL)
+        XCTAssertFalse(model.isServingLocalOTA)
+    }
+
+    @MainActor
     func testCancelledImportCannotMoveStagedFileOrReportAnOldError() async throws {
         let root = try temporaryDirectory()
         let source = root.appendingPathComponent("input.ipa")
