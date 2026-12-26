@@ -66,8 +66,36 @@ public struct CertificateIdentity: Identifiable, Sendable, Equatable {
 
 public protocol KeychainStoreProtocol: Sendable {
     func saveSecret(_ data: Data, account: String) throws
+    /// True only if this write is known to have created a previously absent item.
+    func saveSecretReportingInsertion(_ data: Data, account: String) throws -> Bool
     func loadSecret(account: String) throws -> Data?
     func deleteSecret(account: String) throws
+}
+
+public extension KeychainStoreProtocol {
+    func saveSecretReportingInsertion(_ data: Data, account: String) throws -> Bool {
+        try saveSecret(data, account: account)
+        return false // An older store cannot prove ownership, so never delete on its behalf.
+    }
+
+    /// Use the existing add/update results, not a second read or a backup of private keys.
+    /// Updates of an existing pair are deliberately not treated as reversible insertions.
+    func storeCertificateMaterial(
+        fingerprint: String, p12: Data, password: String, writeProfiles: () throws -> Void
+    ) throws {
+        let newKey = try saveSecretReportingInsertion(p12, account: "\(fingerprint).p12")
+        var newPassword = false
+        do {
+            newPassword = try saveSecretReportingInsertion(Data(password.utf8), account: "\(fingerprint).password")
+            try writeProfiles()
+        } catch {
+            if newKey {
+                if newPassword { try? deleteSecret(account: "\(fingerprint).password") }
+                try? deleteSecret(account: "\(fingerprint).p12")
+            }
+            throw error
+        }
+    }
 }
 
 public enum KeychainStoreError: LocalizedError, Equatable {
@@ -95,6 +123,10 @@ public struct KeychainCertificateStore: KeychainStoreProtocol {
     }
 
     public func saveSecret(_ data: Data, account: String) throws {
+        _ = try saveSecretReportingInsertion(data, account: account)
+    }
+
+    public func saveSecretReportingInsertion(_ data: Data, account: String) throws -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -107,7 +139,7 @@ public struct KeychainCertificateStore: KeychainStoreProtocol {
 
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
-            return
+            return false
         }
         if updateStatus != errSecItemNotFound {
             throw KeychainStoreError.unhandledStatus(updateStatus)
@@ -121,6 +153,7 @@ public struct KeychainCertificateStore: KeychainStoreProtocol {
         guard addStatus == errSecSuccess else {
             throw KeychainStoreError.unhandledStatus(addStatus)
         }
+        return true
     }
 
     public func loadSecret(account: String) throws -> Data? {
@@ -162,9 +195,13 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
     public init() {}
 
     public func saveSecret(_ data: Data, account: String) throws {
+        _ = try saveSecretReportingInsertion(data, account: account)
+    }
+
+    public func saveSecretReportingInsertion(_ data: Data, account: String) throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        storage[account] = data
+        return storage.updateValue(data, forKey: account) == nil
     }
 
     public func loadSecret(account: String) throws -> Data? {

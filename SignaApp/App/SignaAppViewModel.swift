@@ -831,12 +831,13 @@ public final class SignaAppViewModel {
 
         // Resolve/create the destination before modifying any credentials.
         let profilesDir = try managedProfilesDirectory(for: certInfo.sha256Fingerprint)
-        try keychainStore.saveSecret(p12Data, account: "\(certInfo.sha256Fingerprint).p12")
-        try keychainStore.saveSecret(Data(password.utf8), account: "\(certInfo.sha256Fingerprint).password")
-
-        for (profile, rawData) in zip(parsedProfiles, profilePayloads) {
-            let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
-            try rawData.write(to: dest, options: .atomic)
+        try keychainStore.storeCertificateMaterial(
+            fingerprint: certInfo.sha256Fingerprint, p12: p12Data, password: password
+        ) {
+            for (profile, rawData) in zip(parsedProfiles, profilePayloads) {
+                let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
+                try rawData.write(to: dest, options: .atomic)
+            }
         }
 
         let initialOCSP: OCSPStatus = {
