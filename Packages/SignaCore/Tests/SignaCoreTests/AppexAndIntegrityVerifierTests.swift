@@ -9,7 +9,7 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
 
-    private func makeMinimalMachO64(includeCodeSignature: Bool) -> Data {
+    private func makeMinimalMachO64(includeCodeSignature: Bool, payload: Data = Data(count: 128)) -> Data {
         var data = Data()
         appendLE32(0xFEEDFACF, to: &data) // MH_MAGIC_64
         appendLE32(0x0100000C, to: &data) // CPU_TYPE_ARM64
@@ -23,10 +23,23 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
             appendLE32(0x0000001D, to: &data) // LC_CODE_SIGNATURE
             appendLE32(16, to: &data)         // cmdsize
             appendLE32(48, to: &data)         // dataoff
-            appendLE32(128, to: &data)        // datasize
-            data.append(Data(count: 128))    // In-range payload for the load-command tests.
+            appendLE32(UInt32(payload.count), to: &data)
+            data.append(payload)
         }
         return data
+    }
+
+    /// Structural fixture only. The macOS integration tests use actual ad hoc signatures.
+    private func metadataFixture(identifier: String, info: Data, resources: Data) -> Data {
+        let name = Data(identifier.utf8) + Data([0])
+        let hashes = Data(SHA256.hash(data: resources)) + Data(count: 32) + Data(SHA256.hash(data: info))
+        let hashOffset = UInt32(44 + name.count + hashes.count)
+        let directoryLength = hashOffset + 32
+        let words: [UInt32] = [
+            0xFADE_0CC0, 20 + directoryLength, 1, 0, 20, // Embedded signature with one directory
+            0xFADE_0C02, directoryLength, 0x20001, 2, hashOffset, 44, 3, 1, 48, 0x2002_000C, 0,
+        ]
+        return words.map(\.bigEndian).withUnsafeBytes { Data($0) } + name + hashes + Data(count: 32)
     }
 
     private func createMockApp(
@@ -50,16 +63,17 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         let infoData = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try infoData.write(to: dir.appendingPathComponent("Info.plist"))
 
-        try makeMinimalMachO64(includeCodeSignature: includeMachOCodeSig)
+        let files = ["Info.plist": Data(Insecure.SHA1.hash(data: infoData))]
+        let resources: [String: Any] = ["files": files, "files2": [String: Any]()]
+        let seal = try PropertyListSerialization.data(fromPropertyList: resources, format: .xml, options: 0)
+        let payload = metadataFixture(identifier: bundleID, info: infoData, resources: seal)
+        try makeMinimalMachO64(includeCodeSignature: includeMachOCodeSig, payload: payload)
             .write(to: dir.appendingPathComponent(execName))
 
         if includeCodeResources {
             let csDir = dir.appendingPathComponent("_CodeSignature", isDirectory: true)
             try FileManager.default.createDirectory(at: csDir, withIntermediateDirectories: true)
-            let files = ["Info.plist": Data(Insecure.SHA1.hash(data: infoData))]
-            let resources: [String: Any] = ["files": files, "files2": [String: Any]()]
-            try PropertyListSerialization.data(fromPropertyList: resources, format: .xml, options: 0)
-                .write(to: csDir.appendingPathComponent("CodeResources"))
+            try seal.write(to: csDir.appendingPathComponent("CodeResources"))
         }
 
         if let profileCMS {
