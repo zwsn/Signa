@@ -47,6 +47,26 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testRemovedSourceCannotReappearOrConsumeNewAttempt() throws {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        let url = URL(string: "https://demo.example/feed")!
+        let data = Data(#"{"apps":[]}"#.utf8)
+        let first = PendingSourceAdd(feedURL: url, hostname: "demo.example")
+        let retry = PendingSourceAdd(feedURL: url, hostname: "demo.example")
+        model.pendingSourceAdds = [first]
+        model.removePendingSourceAdd(id: first.id)
+        model.pendingSourceAdds = [retry]
+        try model.finishPendingSourceAdd(id: first.id, data: data)
+        try model.finishPendingSourceAdd(id: first.id, data: Data()) // No parsing after removal.
+        XCTAssertTrue(model.sources.isEmpty)
+        XCTAssertEqual(model.pendingSourceAdds, [retry])
+        try model.finishPendingSourceAdd(id: retry.id, data: data)
+        try model.finishPendingSourceAdd(id: retry.id, data: data)
+        XCTAssertEqual(model.sources.map(\.feedURL), [url])
+        XCTAssertTrue(model.pendingSourceAdds.isEmpty)
+    }
+
+    @MainActor
     func testInjectedModelDoesNotSeedOrRefreshRealSources() {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         XCTAssertTrue(model.sources.isEmpty)

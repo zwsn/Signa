@@ -586,6 +586,11 @@ public final class SignaAppViewModel {
 
     public func previewSourceFeed(from rawURL: String) async throws -> ParsedSourceFeed {
         let url = try UniversalSourceParser.validateHTTPSURL(rawURL)
+        let data = try await fetchSourceData(from: url)
+        return try UniversalSourceParser.parse(data: data, sourceURL: url)
+    }
+
+    private func fetchSourceData(from url: URL) async throws -> Data {
         let delegate = SignaHTTPSOnlyRedirectDelegate()
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -614,7 +619,7 @@ public final class SignaAppViewModel {
         if let finalURL = response.url, finalURL.scheme?.lowercased() != "https" {
             throw SourceParserError.insecureSchemeBlocked(finalURL.absoluteString)
         }
-        return try UniversalSourceParser.parse(data: data, sourceURL: url)
+        return data
     }
 
     /// Direct Add Source (no preview step): validates HTTPS synchronously, adds a compact pending row,
@@ -639,7 +644,8 @@ public final class SignaAppViewModel {
     }
 
     public func retryPendingSourceAdd(id: UUID) {
-        guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
+        guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }),
+              case .failed = pendingSourceAdds[idx].status else { return }
         let url = pendingSourceAdds[idx].feedURL
         pendingSourceAdds[idx].status = .adding
         Task { await performPendingSourceAdd(id: id, url: url) }
@@ -650,27 +656,34 @@ public final class SignaAppViewModel {
     }
 
     private func performPendingSourceAdd(id: UUID, url: URL) async {
+        guard pendingSourceAdds.contains(where: { $0.id == id }) else { return }
         do {
-            let feed = try await previewSourceFeed(from: url.absoluteString)
-            pendingSourceAdds.removeAll { $0.id == id }
-            if !sources.contains(where: { $0.feedURL == feed.sourceURL }) {
-                sources.insert(
-                    SubscribedSource(
-                        feedURL: feed.sourceURL,
-                        hostname: feed.sourceHostname,
-                        name: feed.name,
-                        subtitle: feed.subtitle,
-                        lastRefreshedAt: Date(),
-                        lastError: nil,
-                        feed: feed
-                    ),
-                    at: 0
-                )
-            }
+            let data = try await fetchSourceData(from: url)
+            try finishPendingSourceAdd(id: id, data: data)
         } catch {
             guard let idx = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
             pendingSourceAdds[idx].status = .failed(error.localizedDescription)
         }
+    }
+
+    func finishPendingSourceAdd(id: UUID, data: Data) throws {
+        // A removed request must not consume a later add of the same URL.
+        guard let index = pendingSourceAdds.firstIndex(where: { $0.id == id }) else { return }
+        let feed = try UniversalSourceParser.parse(data: data, sourceURL: pendingSourceAdds[index].feedURL)
+        pendingSourceAdds.remove(at: index)
+        guard !sources.contains(where: { $0.feedURL == feed.sourceURL }) else { return }
+        sources.insert(
+            SubscribedSource(
+                feedURL: feed.sourceURL,
+                hostname: feed.sourceHostname,
+                name: feed.name,
+                subtitle: feed.subtitle,
+                lastRefreshedAt: Date(),
+                lastError: nil,
+                feed: feed
+            ),
+            at: 0
+        )
     }
 
     public func subscribe(to feed: ParsedSourceFeed) {
