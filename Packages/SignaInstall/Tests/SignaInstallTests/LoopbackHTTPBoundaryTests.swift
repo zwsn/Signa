@@ -1,0 +1,147 @@
+import Darwin
+import Foundation
+import XCTest
+@testable import SignaInstall
+
+/// URLSession can discard an unexpected HEAD body and normalize headers. Read the
+/// entire connection instead, with bounded I/O and no proxy, DNS or HTTP cache.
+private struct LoopbackPeer {
+    let stream: FileHandle
+
+    init(port: UInt16) throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        stream = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var flag: Int32 = 1
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &flag, socklen_t(MemoryLayout.size(ofValue: flag))) == 0,
+              setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
+              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0
+        else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+
+        var endpoint = sockaddr_in()
+        endpoint.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        endpoint.sin_family = sa_family_t(AF_INET)
+        endpoint.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        endpoint.sin_port = port.bigEndian
+        let result = withUnsafePointer(to: &endpoint) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    func send(_ text: String) throws {
+        try stream.write(contentsOf: Data(text.utf8))
+    }
+
+    struct Reply {
+        let status: Int
+        let fields: [String: String]
+        let body: Data
+    }
+
+    func receive() throws -> Reply {
+        let raw = try XCTUnwrap(stream.readToEnd())
+        let separator = try XCTUnwrap(raw.range(of: Data("\r\n\r\n".utf8)))
+        let header = String(decoding: raw[..<separator.lowerBound], as: UTF8.self)
+        let lines = header.components(separatedBy: "\r\n")
+        let status = try XCTUnwrap(lines.first?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
+        var fields: [String: String] = [:]
+        for line in lines.dropFirst() {
+            let colon = try XCTUnwrap(line.firstIndex(of: ":"))
+            let name = line[..<colon].lowercased()
+            XCTAssertNil(fields[name], "Duplicate response header: \(name)")
+            fields[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return Reply(status: status, fields: fields, body: raw.subdata(in: separator.upperBound..<raw.count))
+    }
+}
+
+final class LoopbackHTTPBoundaryTests: XCTestCase {
+    private let server = LoopbackHTTPServer()
+    private let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).ipa")
+    private let sample = Data(0..<64)
+
+    override func tearDownWithError() throws {
+        server.stop()
+        try? FileManager.default.removeItem(at: file)
+        try super.tearDownWithError()
+    }
+
+    private func request(
+        _ port: UInt16, method: String = "GET", path: String = "/app.ipa", range: String? = nil
+    ) throws -> LoopbackPeer.Reply {
+        let peer = try LoopbackPeer(port: port)
+        let fields = range.map { "Range: \($0)\r\n" } ?? ""
+        try peer.send("\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\(fields)\r\n")
+        return try peer.receive()
+    }
+
+    func testSuffixOpenEndedAndClippedRangesReturnExactInclusiveBytes() async throws {
+        try sample.write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        let cases: [(String, Range<Int>)] = [
+            ("bytes=-1", 63..<64), ("bytes=-13", 51..<64), ("bytes=-90", 0..<64),
+            ("bytes=0-", 0..<64), ("ByTeS=9-", 9..<64), ("bytes=63-", 63..<64),
+            ("bytes=7-7", 7..<8), ("bytes=59-900", 59..<64), ("bytes=0001-0003", 1..<4),
+        ]
+        for (range, expected) in cases {
+            let reply = try request(port, range: range)
+            XCTAssertEqual(reply.status, 206, range)
+            XCTAssertEqual(reply.fields["accept-ranges"], "bytes", range)
+            XCTAssertEqual(reply.fields["content-length"], "\(expected.count)", range)
+            XCTAssertEqual(reply.fields["content-range"], "bytes \(expected.lowerBound)-\(expected.upperBound - 1)/64", range)
+            XCTAssertEqual(reply.body, sample.subdata(in: expected), range)
+        }
+    }
+
+    func testMultiRangeAndUnsatisfiableRequestsReturn416WithFileSizeAndNoBody() async throws {
+        try sample.write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        // This OTA server deliberately serves only one byte interval per GET.
+        for range in ["bytes=0-3,8-10", "bytes=0-0, -4", "bytes=64-", "bytes=99-105", "bytes=8-7",
+                      "bytes=-0", "bytes=-", "bytes=2--4", "bytes=9223372036854775808-", "bytes=a-b"] {
+            let reply = try request(port, range: range)
+            XCTAssertEqual(reply.status, 416, range)
+            XCTAssertEqual(reply.fields["accept-ranges"], "bytes", range)
+            XCTAssertEqual(reply.fields["content-range"], "bytes */64", range)
+            XCTAssertEqual(reply.fields["content-length"], "0", range)
+            XCTAssertTrue(reply.body.isEmpty, range)
+        }
+    }
+
+    func testHEADReturnsGETHeadersWithoutBodyOnTheWireIncluding404() async throws {
+        try sample.write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        for (path, status) in [("/app.ipa?check=1", 200), ("/missing.ipa", 404)] {
+            let get = try request(port, path: path)
+            XCTAssertEqual(get.status, status)
+            XCTAssertFalse(get.body.isEmpty)
+            XCTAssertEqual(get.fields["content-length"], "\(get.body.count)")
+            // Range applies only to GET. It must not turn HEAD into a partial stream.
+            for range: String? in [nil, "bytes=2-8", "bytes=500-"] {
+                let head = try request(port, method: "HEAD", path: path, range: range)
+                XCTAssertEqual(head.status, get.status)
+                XCTAssertEqual(head.fields, get.fields)
+                XCTAssertTrue(head.body.isEmpty)
+            }
+        }
+    }
+
+    func testEmptyFileHasConsistentZeroLengthAndNoSatisfiableStartOffset() async throws {
+        try Data().write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        let get = try request(port)
+        let head = try request(port, method: "HEAD")
+        XCTAssertEqual(get.status, 200)
+        XCTAssertEqual(get.fields["content-length"], "0")
+        XCTAssertEqual(head.fields, get.fields)
+        XCTAssertTrue(head.body.isEmpty && get.body.isEmpty)
+        let range = try request(port, range: "bytes=0-")
+        XCTAssertEqual(range.status, 416)
+        XCTAssertEqual(range.fields["content-range"], "bytes */0")
+        XCTAssertTrue(range.body.isEmpty)
+    }
+}
