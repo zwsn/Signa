@@ -42,12 +42,12 @@ private struct StoredIPA {
         count += 1
     }
 
-    func write(to url: URL) throws {
+    func write(to url: URL, declaredCount: UInt16? = nil) throws {
         var end = Data()
         end.appendLE(UInt32(0x06054B50))
         end.appendLE(UInt32(0))
-        end.appendLE(count)
-        end.appendLE(count)
+        end.appendLE(declaredCount ?? count)
+        end.appendLE(declaredCount ?? count)
         end.appendLE(UInt32(directory.count))
         end.appendLE(UInt32(files.count))
         end.appendLE(UInt16(0))
@@ -75,6 +75,87 @@ final class IPAInspectorBoundaryTests: XCTestCase {
         var archive = StoredIPA()
         archive.add(bundle + "Info.plist", bytes: try info())
         return archive
+    }
+
+    private func assertRejected(_ expected: IPAInspectorError, line: UInt = #line) {
+        XCTAssertThrowsError(try IPAInspector.inspect(ipaURL: url), line: line) {
+            XCTAssertEqual($0 as? IPAInspectorError, expected, line: line)
+        }
+        XCTAssertThrowsError(try IPAInspector.inspectEmbeddedDylibs(ipaURL: url), line: line) {
+            XCTAssertEqual($0 as? IPAInspectorError, expected, line: line)
+        }
+    }
+
+    func testUnsafeEntriesAreRejectedBeforeMetadataFiltering() throws {
+        for path in ["../sample.txt", "/absolute.txt", bundle + "Assets/../sample.txt",
+                     bundle + "Assets\\..\\sample.txt", "C:/sample.txt", bundle + ".", bundle + "Assets/..",
+                     bundle + "//duplicate", bundle + "bad\0name.txt"] {
+            var archive = try sample()
+            archive.add(path)
+            try archive.write(to: url)
+            assertRejected(.unsafeArchivePath(path))
+        }
+        var safe = try sample()
+        safe.add(bundle + "Assets/photo..backup")
+        try safe.write(to: url)
+        XCTAssertEqual(try IPAInspector.inspect(ipaURL: url).displayName, "Reader")
+    }
+
+    func testInconsistentCentralDirectoryEntryCountsAreRejected() throws {
+        let archive = try sample()
+        for declaredCount: UInt16 in [0, 2] {
+            try archive.write(to: url, declaredCount: declaredCount)
+            assertRejected(.invalidZipArchive)
+        }
+    }
+
+    func testAppWithoutMainPlistIsDistinctFromAnArchiveWithoutPayload() throws {
+        var archive = StoredIPA()
+        archive.add("README")
+        try archive.write(to: url)
+        assertRejected(.missingAppBundle)
+        archive.add(bundle + "Reader")
+        archive.add(bundle + "PlugIns/Widget.appex/Info.plist", bytes: try info())
+        try archive.write(to: url)
+        assertRejected(.missingInfoPlist)
+    }
+
+    func testAmbiguousTopLevelBundlesAndDuplicateMainPlistsDoNotDependOnZIPOrder() throws {
+        for other in ["Payload/Other.app/Info.plist", "Payload/Other.app/Other", "Payload/Other.APP/Other", bundle + "Info.plist"] {
+            for first in [true, false] {
+                var archive = StoredIPA()
+                if first { archive.add(other, bytes: try info()) }
+                archive.add(bundle + "Info.plist", bytes: try info())
+                if !first { archive.add(other, bytes: try info()) }
+                try archive.write(to: url)
+                assertRejected(.invalidZipArchive)
+            }
+        }
+    }
+
+    func testCancellationDuringALargeDirectoryScanStopsBeforeTheFinalEntry() async throws {
+        var archive = try sample()
+        for index in 0..<10_000 { archive.add(bundle + "Assets/\(index).dat") }
+        archive.add("../last.txt")
+        try archive.write(to: url)
+        let file = url
+        let task = Task.detached {
+            var checkpoints = 0
+            do {
+                _ = try IPAInspector.inspect(ipaURL: file) {
+                    checkpoints += 1
+                    if checkpoints == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    try Task.checkCancellation()
+                }
+                XCTFail("Scan continued after cancellation")
+            } catch is CancellationError {}
+            return checkpoints
+        }
+        let count = try await task.value
+        XCTAssertEqual(count, 2)
+        XCTAssertThrowsError(try IPAInspector.inspect(ipaURL: file)) {
+            XCTAssertEqual($0 as? IPAInspectorError, .unsafeArchivePath("../last.txt"))
+        }
     }
 
     func testMalformedXMLBinaryAndNonDictionaryPlistsAreRejected() throws {
