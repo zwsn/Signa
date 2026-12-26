@@ -1,5 +1,6 @@
 import Compression
 import Foundation
+import func zlib.crc32
 
 public enum IPAInspectorError: LocalizedError, Equatable {
     case unreadableArchive
@@ -493,27 +494,77 @@ public enum IPAInspector {
             prefixes.append(contentsOf: legacy)
         }
 
-        var primary: CentralDirectoryEntry?
-        var fallback: CentralDirectoryEntry?
+        // Keep one alternate per class; a broken icon must not cause an unbounded
+        // number of full-size ZIP extractions. The normal path still reads one PNG.
+        struct Candidates {
+            var best: CentralDirectoryEntry?
+            var alternate: CentralDirectoryEntry?
+
+            mutating func include(_ entry: CentralDirectoryEntry) {
+                if entry.uncompressedSize > (best?.uncompressedSize ?? 0) {
+                    alternate = best
+                    best = entry
+                } else if entry.uncompressedSize > (alternate?.uncompressedSize ?? 0) {
+                    alternate = entry
+                }
+            }
+        }
+
+        var primary = Candidates()
+        var fallback = Candidates()
         for entry in entries where entry.uncompressedSize > 0 && entry.uncompressedSize <= UInt64(maxIconBytes) {
             let comps = pathComponents(entry.name)
             guard comps.count == 3, comps[0] == "Payload", comps[1] == appFolder,
                   comps[2].lowercased().hasSuffix(".png") else { continue }
             let file = comps[2]
             if prefixes.contains(where: { file.hasPrefix($0) }) {
-                if entry.uncompressedSize > (primary?.uncompressedSize ?? 0) { primary = entry }
-            } else if primary == nil, entry.uncompressedSize > (fallback?.uncompressedSize ?? 0),
-                      file.lowercased().contains("appicon") {
-                fallback = entry
+                primary.include(entry)
+            } else if file.lowercased().contains("appicon") {
+                fallback.include(entry)
             }
         }
-        guard let best = primary ?? fallback,
-              let data = try? extractEntry(best, from: handle, maxBytes: maxIconBytes),
-              data.starts(with: [0x89, 0x50, 0x4E, 0x47]) // PNG magic
-        else {
-            return nil
+
+        func load(_ candidate: CentralDirectoryEntry?) -> Data? {
+            guard let candidate,
+                  let data = try? extractEntry(candidate, from: handle, maxBytes: maxIconBytes),
+                  isIntactPNG(data) else { return nil }
+            return data
         }
-        return data
+        return load(primary.best) ?? load(primary.alternate) ?? load(fallback.best) ?? load(fallback.alternate)
+    }
+
+    /// Check framing and per-chunk integrity without allocating or decompressing a bitmap.
+    private static func isIntactPNG(_ data: Data) -> Bool {
+        guard data.starts(with: [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]) else { return false }
+        var offset = 8
+        var hasHeader = false
+        var hasPixels = false
+        while offset + 12 <= data.count {
+            let length = Int(readUInt32BE(data, at: offset))
+            guard length <= data.count - offset - 12 else { return false }
+            let type = readUInt32BE(data, at: offset + 4)
+            let checksum = data.withUnsafeBytes { bytes in
+                crc32(0, bytes.bindMemory(to: UInt8.self).baseAddress?.advanced(by: offset + 4), UInt32(length + 4))
+            }
+            guard checksum == readUInt32BE(data, at: offset + 8 + length) else { return false }
+            switch type {
+            case 0x43674249: // CgBI, Apple's optimized PNGs
+                guard offset == 8 else { return false }
+            case 0x49484452: // IHDR
+                guard !hasHeader, length == 13, readUInt32BE(data, at: offset + 8) > 0,
+                      readUInt32BE(data, at: offset + 12) > 0 else { return false }
+                hasHeader = true
+            case 0x49444154: // IDAT
+                guard hasHeader else { return false }
+                if length > 0 { hasPixels = true }
+            case 0x49454e44: // IEND
+                return hasPixels && length == 0 && offset + 12 == data.count
+            default:
+                guard hasHeader else { return false }
+            }
+            offset += length + 12
+        }
+        return false
     }
 
     private static func pathComponents(_ path: String) -> [String] {
