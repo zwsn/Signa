@@ -658,13 +658,15 @@ public final class SignaAppViewModel {
         lastBannerError = nil
         do {
             let directory = try managedProfilesDirectory(for: id, create: false)
-            try keychainStore.deleteSecret(account: "\(id).p12")
             try keychainStore.deleteSecret(account: "\(id).password")
             do {
                 try FileManager.default.removeItem(at: directory)
             } catch CocoaError.fileNoSuchFile {
                 // The identity may have no profiles or this may be a retry.
             }
+            // Restore uses the P12 as the existence marker. Delete it last so an
+            // interrupted removal is still reachable for retry after relaunch.
+            try keychainStore.deleteSecret(account: "\(id).p12")
         } catch {
             // Keychain deletion is idempotent. Keep the selection and record for retry.
             lastBannerError = error.localizedDescription

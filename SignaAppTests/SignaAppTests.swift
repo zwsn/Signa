@@ -199,7 +199,7 @@ final class SignaAppTests: XCTestCase {
             func loadSecret(account: String) throws -> Data? { try store.loadSecret(account: account) }
             func saveSecret(_ data: Data, account: String) throws { try store.saveSecret(data, account: account) }
             func deleteSecret(account: String) throws {
-                if try store.loadSecret(account: "busy") != nil {
+                if account.hasSuffix(".password"), try store.loadSecret(account: "busy") != nil {
                     try store.deleteSecret(account: "busy")
                     throw CocoaError(.fileWriteNoPermission)
                 }
@@ -222,6 +222,7 @@ final class SignaAppTests: XCTestCase {
         XCTAssertNotNil(model.lastBannerError)
         XCTAssertEqual(model.selectedIdentityID, identity.id)
         XCTAssertEqual(model.identities, [identity])
+        XCTAssertNotNil(try keys.loadSecret(account: "\(identity.id).p12"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
         XCTAssertTrue(model.removeIdentity(id: identity.id))
         XCTAssertNil(model.lastBannerError)
@@ -233,6 +234,39 @@ final class SignaAppTests: XCTestCase {
         model.identities = [identity]
         XCTAssertTrue(model.removeIdentity(id: identity.id), "Already absent items should not prevent retry")
         model.flushPersistence()
+    }
+
+    @MainActor
+    func testInterruptedCertificateDeletionCanResumeAfterRelaunch() throws {
+        struct BusyKey: KeychainStoreProtocol {
+            let store = InMemoryKeychainStore()
+            func loadSecret(account: String) throws -> Data? { try store.loadSecret(account: account) }
+            func saveSecret(_ data: Data, account: String) throws { try store.saveSecret(data, account: account) }
+            func deleteSecret(account: String) throws {
+                if account.hasSuffix(".p12") { throw CocoaError(.fileWriteNoPermission) }
+                try store.deleteSecret(account: account)
+            }
+        }
+        let root = try temporaryDirectory()
+        let keys = BusyKey()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let identity = try XCTUnwrap(SignaAppViewModel.preview.selectedIdentity)
+        let profileDirectory = root.appendingPathComponent("Profiles/\(identity.id)")
+        try FileManager.default.createDirectory(at: profileDirectory, withIntermediateDirectories: true)
+        try keys.saveSecret(Data([1]), account: "\(identity.id).p12")
+        try keys.saveSecret(Data([2]), account: "\(identity.id).password")
+        saveSnapshot(to: store, identities: [identity])
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        XCTAssertFalse(model.removeIdentity(id: identity.id))
+        XCTAssertNil(try keys.loadSecret(account: "\(identity.id).password"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profileDirectory.path))
+        model.flushPersistence()
+        let retry = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys.store, stateStore: store)
+        XCTAssertEqual(retry.selectedIdentityID, identity.id)
+        XCTAssertTrue(retry.removeIdentity(id: identity.id))
+        retry.flushPersistence()
+        XCTAssertNil(try keys.loadSecret(account: "\(identity.id).p12"))
+        XCTAssertTrue(try XCTUnwrap(store.load(keychainStore: keys)).identities.isEmpty)
     }
 
     @MainActor
