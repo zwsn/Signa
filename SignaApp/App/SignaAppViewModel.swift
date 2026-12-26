@@ -721,8 +721,9 @@ public final class SignaAppViewModel {
         guard let idx = identities.firstIndex(where: { $0.id == id }) else { return false }
         lastBannerError = nil
         do {
-            let directory = try managedProfilesDirectory(for: id, create: false)
-            try keychainStore.deleteSecret(account: "\(id).password")
+            let key = identities[idx].materialKey
+            let directory = try managedProfilesDirectory(for: key, create: false)
+            try keychainStore.deleteSecret(account: "\(key).password")
             do {
                 try FileManager.default.removeItem(at: directory)
             } catch CocoaError.fileNoSuchFile {
@@ -730,7 +731,7 @@ public final class SignaAppViewModel {
             }
             // Restore uses the P12 as the existence marker. Delete it last so an
             // interrupted removal is still reachable for retry after relaunch.
-            try keychainStore.deleteSecret(account: "\(id).p12")
+            try keychainStore.deleteSecret(account: "\(key).p12")
         } catch {
             // Keychain deletion is idempotent. Keep the selection and record for retry.
             lastBannerError = error.localizedDescription
@@ -808,12 +809,12 @@ public final class SignaAppViewModel {
             return
         }
 
-        let fingerprint = identities[idx].sha256Fingerprint
-        guard let p12Data = try? keychainStore.loadSecret(account: "\(fingerprint).p12") else {
+        let key = identities[idx].materialKey
+        guard let p12Data = try? keychainStore.loadSecret(account: "\(key).p12") else {
             identities[idx].recordOCSPStatus(.unknown(reason: "Certificate data unavailable."))
             return
         }
-        let passwordData = try? keychainStore.loadSecret(account: "\(fingerprint).password")
+        let passwordData = try? keychainStore.loadSecret(account: "\(key).password")
         let password = passwordData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
 
         let inspected: (leaf: X509CertificateInfo, chain: [X509CertificateInfo])
@@ -894,9 +895,10 @@ public final class SignaAppViewModel {
         }
 
         // Resolve/create the destination before modifying any credentials.
-        let profilesDir = try managedProfilesDirectory(for: certInfo.sha256Fingerprint)
+        let key = identities.first { $0.id == certInfo.sha256Fingerprint }?.materialKey ?? certInfo.sha256Fingerprint
+        let profilesDir = try managedProfilesDirectory(for: key)
         try keychainStore.storeCertificateMaterial(
-            fingerprint: certInfo.sha256Fingerprint, p12: p12Data, password: password
+            fingerprint: key, p12: p12Data, password: password
         ) {
             for (profile, rawData) in zip(parsedProfiles, profilePayloads) {
                 let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
@@ -970,7 +972,7 @@ public final class SignaAppViewModel {
         }) else {
             throw CertificateImportError.profileDoesNotMatchCertificate(profileName: profile.name)
         }
-        let profilesDir = try managedProfilesDirectory(for: identities[idx].sha256Fingerprint)
+        let profilesDir = try managedProfilesDirectory(for: identities[idx].materialKey)
         let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
         try data.write(to: dest, options: .atomic)
         identities[idx].mergeProfile(profile)

@@ -38,7 +38,8 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             self.profileDataLoader = profileDataLoader
         } else {
             self.profileDataLoader = { identity, profile in
-                guard ProvisioningProfile.isSafeStorageUUID(profile.uuid) else {
+                guard ProvisioningProfile.isSafeStorageUUID(identity.materialKey),
+                      ProvisioningProfile.isSafeStorageUUID(profile.uuid) else {
                     throw SigningEngineError.failed("Invalid provisioning profile UUID.")
                 }
                 let appSupport = try FileManager.default.url(
@@ -48,7 +49,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
                     create: true
                 )
                 let url = appSupport
-                    .appendingPathComponent("Signa/Profiles/\(identity.sha256Fingerprint)", isDirectory: true)
+                    .appendingPathComponent("Signa/Profiles/\(identity.materialKey)", isDirectory: true)
                     .appendingPathComponent("\(profile.uuid).mobileprovision")
                 return try Data(contentsOf: url)
             }
@@ -143,10 +144,11 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         }
         try ensureNotCancelled()
 
-        guard let p12Data = try keychainStore.loadSecret(account: "\(request.identity.sha256Fingerprint).p12") else {
+        let materialKey = request.identity.materialKey
+        guard let p12Data = try keychainStore.loadSecret(account: "\(materialKey).p12") else {
             throw SigningEngineError.failed("Signing certificate private key (.p12) was not found in Keychain.")
         }
-        let passwordData = try keychainStore.loadSecret(account: "\(request.identity.sha256Fingerprint).password")
+        let passwordData = try keychainStore.loadSecret(account: "\(materialKey).password")
         let password = passwordData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let profileData = try profileDataLoader(request.identity, request.profile)
 

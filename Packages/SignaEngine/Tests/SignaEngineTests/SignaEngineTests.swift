@@ -338,7 +338,7 @@ final class SignaEngineTests: XCTestCase {
             deviceUDIDProvider: { "00000000-0000000000000000" },
             profileDataLoader: { _, prof in prof.uuid == wildProfile.uuid ? wildProvData : provData }
         )
-        let identity = CertificateIdentity(
+        var identity = CertificateIdentity(
             commonName: certInfo.commonName,
             teamID: "TESTTEAM99",
             sha1Fingerprint: certInfo.sha1Fingerprint,
@@ -422,6 +422,12 @@ final class SignaEngineTests: XCTestCase {
         XCTAssertEqual(inspected.bundleIdentifier, "org.signa.signeddemo")
         XCTAssertEqual(inspected.version, "2.0.0")
         XCTAssertTrue(inspected.extensions.isEmpty, "Extensions should be stripped cleanly under removeAll policy")
+
+        // Rotate the storage generation without changing the identity used by verification.
+        try keychain.deleteSecret(account: "\(identity.materialKey).p12")
+        try keychain.deleteSecret(account: "\(identity.materialKey).password")
+        identity.materialGeneration = UUID()
+        try keychain.storeCertificateMaterial(fingerprint: identity.materialKey, p12: p12Data, password: "testpass") {}
 
         // 6. Scenario B: Wildcard profile + keepAll MUST retain & sign DemoWidget.appex with embedded profile
         let keepReq = SigningRequest(

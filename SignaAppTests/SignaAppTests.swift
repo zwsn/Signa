@@ -200,6 +200,34 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testVersionedCertificateUsesOnlyItsCommittedKeyForRestoreAndRemoval() throws {
+        let root = try temporaryDirectory()
+        let store = SignaStateStore(baseDirectory: root, documentsDirectory: root)
+        let keys = InMemoryKeychainStore()
+        var identity = try XCTUnwrap(SignaAppViewModel.preview.selectedIdentity)
+        let legacy = identity.materialKey
+        XCTAssertEqual(legacy, identity.id)
+        identity.materialGeneration = UUID()
+        XCTAssertNotEqual(identity.materialKey, identity.id)
+        try keys.saveSecret(Data([1]), account: "\(legacy).p12")
+        saveSnapshot(to: store, identities: [identity])
+        XCTAssertTrue(try XCTUnwrap(store.load(keychainStore: keys)).identities.isEmpty)
+        try keys.storeCertificateMaterial(fingerprint: identity.materialKey, p12: Data([2]), password: "test") {}
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: keys, stateStore: store)
+        XCTAssertEqual(model.selectedIdentity?.id, legacy)
+        XCTAssertEqual(model.selectedIdentity?.materialKey, identity.materialKey)
+        let dir = root.appendingPathComponent("Profiles/\(identity.materialKey)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        XCTAssertTrue(model.removeIdentity(id: legacy))
+        model.flushPersistence()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        XCTAssertNil(try keys.loadSecret(account: "\(identity.materialKey).p12"))
+        XCTAssertNil(try keys.loadSecret(account: "\(identity.materialKey).password"))
+        XCTAssertTrue(try keys.loadSecret(account: "\(legacy).p12") == Data([1]))
+        XCTAssertTrue(try XCTUnwrap(store.load(keychainStore: keys)).identities.isEmpty)
+    }
+
+    @MainActor
     func testFailedCertificateDeletionCanBeRetriedWithoutLosingSelection() throws {
         struct FailOnce: KeychainStoreProtocol {
             let store = InMemoryKeychainStore()

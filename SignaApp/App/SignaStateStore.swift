@@ -3,7 +3,7 @@ import os
 import SignaCore
 
 /// Sandbox-safe local persistence storing metadata relative to `Application Support/Signa/`.
-/// Upgrades transparently from schemaVersion 1 to schemaVersion 2.
+/// Versions 1 and 2 use fingerprint-only accounts. Version 3 adds material generations.
 /// Never writes absolute sandbox container paths and never stores `.p12` bytes or passwords.
 /// All encoding and disk writes execute off the main thread on a serial debounced queue.
 final class SignaStateStore: @unchecked Sendable {
@@ -89,7 +89,7 @@ final class SignaStateStore: @unchecked Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let persisted = try decoder.decode(PersistedState.self, from: data)
-        guard persisted.schemaVersion == 1 || persisted.schemaVersion == 2 else {
+        guard (1...3).contains(persisted.schemaVersion) else {
             throw LoadError.unsupportedSchema
         }
 
@@ -121,15 +121,19 @@ final class SignaStateStore: @unchecked Sendable {
         }
 
         let restoredIdentities: [CertificateIdentity] = persisted.identities.compactMap { record in
-            guard ProvisioningProfile.isSafeStorageUUID(record.sha256Fingerprint) else { return nil }
+            let materialKey = CertificateIdentity.materialKey(
+                fingerprint: record.sha256Fingerprint, generation: record.materialGeneration
+            )
+            guard ProvisioningProfile.isSafeStorageUUID(record.sha256Fingerprint),
+                  ProvisioningProfile.isSafeStorageUUID(materialKey) else { return nil }
             do {
-                guard let existing = try keychainStore.loadSecret(account: "\(record.sha256Fingerprint).p12"),
+                guard let existing = try keychainStore.loadSecret(account: "\(materialKey).p12"),
                       !existing.isEmpty else { return nil }
             } catch {
                 // Unavailable is not absent. Keep the metadata; signing still requires a successful Keychain read.
                 Self.logger.error("Keychain unavailable during restore; retaining certificate metadata.")
             }
-            let certDir = profilesDirectory.appendingPathComponent(record.sha256Fingerprint, isDirectory: true)
+            let certDir = profilesDirectory.appendingPathComponent(materialKey, isDirectory: true)
             let parsedProfiles: [ProvisioningProfile] = record.profileUUIDs.compactMap { uuid in
                 guard ProvisioningProfile.isSafeStorageUUID(uuid) else { return nil }
                 let profileURL = certDir.appendingPathComponent("\(uuid).mobileprovision")
@@ -153,7 +157,8 @@ final class SignaStateStore: @unchecked Sendable {
                 ocspStatus: initialOCSP,
                 ocspCheckedAt: record.ocspCheckedAt,
                 profiles: parsedProfiles,
-                defaultProfileUUID: record.defaultProfileUUID
+                defaultProfileUUID: record.defaultProfileUUID,
+                materialGeneration: record.materialGeneration
             )
         }
 
@@ -354,14 +359,16 @@ final class SignaStateStore: @unchecked Sendable {
                 ocspStatus: identity.ocspStatus,
                 ocspCheckedAt: identity.ocspCheckedAt,
                 defaultProfileUUID: identity.defaultProfileUUID,
-                profileUUIDs: identity.profiles.map(\.uuid)
+                profileUUIDs: identity.profiles.map(\.uuid),
+                materialGeneration: identity.materialGeneration
             )
         }
 
         let sourceRecords = snapshot.sources.map(PersistedSourceRecord.init)
 
         let payload = PersistedState(
-            schemaVersion: 2,
+            // Older apps must not silently drop certificates they cannot resolve.
+            schemaVersion: identityRecords.contains { $0.materialGeneration != nil } ? 3 : 2,
             manifestWorkerURLString: nil,
             customManifestWorkerURLString: snapshot.customManifestWorkerURLString,
             defaultCompression: snapshot.defaultCompression,
@@ -577,6 +584,7 @@ private struct PersistedIdentityRecord: Codable {
     let ocspCheckedAt: Date?
     let defaultProfileUUID: String?
     let profileUUIDs: [String]
+    let materialGeneration: UUID?
 }
 
 private struct PersistedSourceRecord: Codable {

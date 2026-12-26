@@ -11,6 +11,17 @@ public enum OCSPStatus: Sendable, Equatable, Codable {
 
 public struct CertificateIdentity: Identifiable, Sendable, Equatable {
     public var id: String { sha256Fingerprint }
+    /// The public selection and certificate checks always use the fingerprint.
+    /// Only local storage rotates when an import publishes a new credential set.
+    public var materialGeneration: UUID?
+    public var materialKey: String {
+        Self.materialKey(fingerprint: sha256Fingerprint, generation: materialGeneration)
+    }
+
+    public static func materialKey(fingerprint: String, generation: UUID?) -> String {
+        guard let generation else { return fingerprint } // legacy accounts
+        return "\(fingerprint)-\(generation.uuidString)"
+    }
     public let commonName: String
     public let teamID: String
     public let sha1Fingerprint: String
@@ -34,8 +45,10 @@ public struct CertificateIdentity: Identifiable, Sendable, Equatable {
         ocspStatus: OCSPStatus = .unknown(reason: "Not checked"),
         ocspCheckedAt: Date? = nil,
         profiles: [ProvisioningProfile] = [],
-        defaultProfileUUID: String? = nil
+        defaultProfileUUID: String? = nil,
+        materialGeneration: UUID? = nil
     ) {
+        self.materialGeneration = materialGeneration
         self.commonName = commonName
         self.teamID = teamID
         self.sha1Fingerprint = sha1Fingerprint
