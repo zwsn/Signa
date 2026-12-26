@@ -2,6 +2,7 @@
 #include "unzip.h"
 #include "zip.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -47,24 +48,33 @@ static void set_error(char *buf, size_t len, const char *fmt, ...) {
     va_end(args);
 }
 
-static bool has_unsafe_component(const char *path) {
-    if (!path || path[0] == '\0') {
+static bool has_unsafe_component(const char *path, size_t len) {
+    if (!path || len == 0) {
         return true;
     }
-    if (path[0] == '/' || path[0] == '\\') {
+    if (memchr(path, '\0', len) != NULL || memchr(path, '\\', len) != NULL) {
+        return true;
+    }
+    if (path[0] == '/') {
+        return true;
+    }
+    if (len >= 2 && isalpha((unsigned char)path[0]) && path[1] == ':') {
         return true;
     }
     const char *p = path;
     while (*p != '\0') {
-        if (*p == '\\') {
-            return true;
-        }
         const char *slash = strchr(p, '/');
         size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+        if (seg_len == 0) {
+            return true;
+        }
+        if (seg_len == 1 && p[0] == '.') {
+            return true;
+        }
         if (seg_len == 2 && p[0] == '.' && p[1] == '.') {
             return true;
         }
-        if (!slash) {
+        if (!slash || slash[1] == '\0') {
             break;
         }
         p = slash + 1;
@@ -76,47 +86,141 @@ static bool is_macos_metadata(const char *path) {
     return strncmp(path, "__MACOSX/", 9) == 0 || strcmp(path, "__MACOSX") == 0;
 }
 
-static bool is_safe_symlink_target(const char *entry_rel_path, const char *target) {
-    if (!target || target[0] == '\0' || target[0] == '/') {
+static bool is_safe_symlink_target(const char *entry_rel_path, const char *target, size_t target_len) {
+    if (!target || target_len == 0) {
         return false;
     }
-    // Compute virtual normalized depth inside dest_dir to ensure symlink never escapes root.
-    int depth = 0;
+    if (memchr(target, '\0', target_len) != NULL || memchr(target, '\\', target_len) != NULL) {
+        return false;
+    }
+    if (target[0] == '/') {
+        return false;
+    }
+    if (target_len >= 2 && isalpha((unsigned char)target[0]) && target[1] == ':') {
+        return false;
+    }
+
+    int entry_dir_depth = 0;
     const char *p = entry_rel_path;
     while (*p != '\0') {
         const char *slash = strchr(p, '/');
         if (!slash) {
-            break; // stop before filename itself
+            break;
         }
         size_t seg_len = (size_t)(slash - p);
-        if (seg_len > 0 && !(seg_len == 1 && p[0] == '.')) {
-            if (seg_len == 2 && p[0] == '.' && p[1] == '.') {
-                depth--;
-            } else {
-                depth++;
-            }
+        if (seg_len == 0 || (seg_len == 1 && p[0] == '.') || (seg_len == 2 && p[0] == '.' && p[1] == '.')) {
+            return false;
         }
+        entry_dir_depth++;
         p = slash + 1;
     }
 
+    int leading_dotdot = 0;
+    bool seen_non_dotdot = false;
     p = target;
     while (*p != '\0') {
         const char *slash = strchr(p, '/');
         size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+        if (seg_len == 0) {
+            return false;
+        }
         if (seg_len == 2 && p[0] == '.' && p[1] == '.') {
-            depth--;
-            if (depth < 0) {
+            if (seen_non_dotdot) {
                 return false;
             }
-        } else if (seg_len > 0 && !(seg_len == 1 && p[0] == '.')) {
-            depth++;
+            leading_dotdot++;
+            if (leading_dotdot > entry_dir_depth) {
+                return false;
+            }
+        } else if (seg_len == 1 && p[0] == '.') {
+            if (seen_non_dotdot) {
+                return false;
+            }
+        } else {
+            seen_non_dotdot = true;
         }
-        if (!slash) {
+        if (!slash || slash[1] == '\0') {
             break;
         }
         p = slash + 1;
     }
     return true;
+}
+
+static int open_or_create_dir_at(int root_fd, const char *rel_dir, int *out_fd) {
+    int cur_fd = dup(root_fd);
+    if (cur_fd < 0) {
+        return -1;
+    }
+    if (!rel_dir || rel_dir[0] == '\0') {
+        *out_fd = cur_fd;
+        return 0;
+    }
+    const char *p = rel_dir;
+    while (*p != '\0') {
+        const char *slash = strchr(p, '/');
+        size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+        if (seg_len == 0) {
+            if (!slash) {
+                break;
+            }
+            close(cur_fd);
+            errno = EINVAL;
+            return -1;
+        }
+        char seg[PATH_MAX];
+        if (seg_len >= sizeof(seg)) {
+            close(cur_fd);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        memcpy(seg, p, seg_len);
+        seg[seg_len] = '\0';
+        if (mkdirat(cur_fd, seg, 0755) != 0 && errno != EEXIST) {
+            close(cur_fd);
+            return -1;
+        }
+        int next_fd = openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        close(cur_fd);
+        if (next_fd < 0) {
+            return -1;
+        }
+        cur_fd = next_fd;
+        if (!slash || slash[1] == '\0') {
+            break;
+        }
+        p = slash + 1;
+    }
+    *out_fd = cur_fd;
+    return 0;
+}
+
+static int split_parent_and_leaf(
+    const char *rel_path,
+    char *parent_buf,
+    size_t parent_cap,
+    char *leaf_buf,
+    size_t leaf_cap
+) {
+    const char *slash = strrchr(rel_path, '/');
+    if (!slash) {
+        size_t len = strlen(rel_path);
+        if (len == 0 || len >= leaf_cap || parent_cap == 0) {
+            return -1;
+        }
+        parent_buf[0] = '\0';
+        memcpy(leaf_buf, rel_path, len + 1);
+        return 0;
+    }
+    size_t parent_len = (size_t)(slash - rel_path);
+    size_t leaf_len = strlen(slash + 1);
+    if (parent_len >= parent_cap || leaf_len == 0 || leaf_len >= leaf_cap) {
+        return -1;
+    }
+    memcpy(parent_buf, rel_path, parent_len);
+    parent_buf[parent_len] = '\0';
+    memcpy(leaf_buf, slash + 1, leaf_len + 1);
+    return 0;
 }
 
 static int mkdir_p(const char *path, mode_t mode) {
@@ -152,21 +256,6 @@ static int mkdir_p(const char *path, mode_t mode) {
     return 0;
 }
 
-static int ensure_parent_dir(const char *full_path) {
-    char parent[PATH_MAX];
-    size_t len = strlen(full_path);
-    if (len == 0 || len >= sizeof(parent)) {
-        return -1;
-    }
-    memcpy(parent, full_path, len + 1);
-    char *slash = strrchr(parent, '/');
-    if (!slash || slash == parent) {
-        return 0;
-    }
-    *slash = '\0';
-    return mkdir_p(parent, 0755);
-}
-
 int signa_fast_unzip(
     const char *zip_path,
     const char *dest_dir,
@@ -191,13 +280,24 @@ int signa_fast_unzip_cancellable(
         set_error(err_buf, err_buf_len, "Invalid unzip arguments");
         return -1;
     }
+    struct stat dest_st;
+    if (lstat(dest_dir, &dest_st) == 0 && S_ISLNK(dest_st.st_mode)) {
+        set_error(err_buf, err_buf_len, "Destination directory must not be a symlink");
+        return -1;
+    }
     if (mkdir_p(dest_dir, 0755) != 0) {
         set_error(err_buf, err_buf_len, "Failed to create destination directory: %s", strerror(errno));
+        return -1;
+    }
+    int root_fd = open(dest_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (root_fd < 0) {
+        set_error(err_buf, err_buf_len, "Failed to open destination directory safely: %s", strerror(errno));
         return -1;
     }
 
     unzFile uf = unzOpen64(zip_path);
     if (!uf) {
+        close(root_fd);
         set_error(err_buf, err_buf_len, "Failed to open ZIP archive: %s", zip_path);
         return -1;
     }
@@ -205,6 +305,7 @@ int signa_fast_unzip_cancellable(
     unz_global_info64 gi;
     if (unzGetGlobalInfo64(uf, &gi) != UNZ_OK) {
         unzClose(uf);
+        close(root_fd);
         set_error(err_buf, err_buf_len, "Failed to read ZIP global info");
         return -1;
     }
@@ -212,6 +313,7 @@ int signa_fast_unzip_cancellable(
     uint8_t *io_buf = (uint8_t *)malloc(SIGNA_ZIP_BUFFER_SIZE);
     if (!io_buf) {
         unzClose(uf);
+        close(root_fd);
         set_error(err_buf, err_buf_len, "Out of memory allocating unzip buffer");
         return -1;
     }
@@ -229,43 +331,50 @@ int signa_fast_unzip_cancellable(
             }
             unz_file_info64 fi;
             char entry_name[PATH_MAX];
+            memset(entry_name, 0, sizeof(entry_name));
             if (unzGetCurrentFileInfo64(uf, &fi, entry_name, sizeof(entry_name) - 1, NULL, 0, NULL, 0) != UNZ_OK) {
                 set_error(err_buf, err_buf_len, "Failed to read ZIP entry metadata");
                 rc = -1;
                 break;
             }
-            entry_name[sizeof(entry_name) - 1] = '\0';
+            if (fi.size_filename == 0 || fi.size_filename >= sizeof(entry_name)) {
+                set_error(err_buf, err_buf_len, "Blocked invalid or overlong ZIP entry path");
+                rc = -1;
+                break;
+            }
+            entry_name[fi.size_filename] = '\0';
+
+            if (has_unsafe_component(entry_name, (size_t)fi.size_filename)) {
+                set_error(err_buf, err_buf_len, "Blocked unsafe ZIP path: %s", entry_name);
+                rc = -1;
+                break;
+            }
 
             if (!is_macos_metadata(entry_name)) {
-                if (has_unsafe_component(entry_name)) {
-                    set_error(err_buf, err_buf_len, "Blocked unsafe ZIP path: %s", entry_name);
-                    rc = -1;
-                    break;
-                }
-
-                char out_path[PATH_MAX];
-                int written = snprintf(out_path, sizeof(out_path), "%s/%s", dest_dir, entry_name);
-                if (written < 0 || (size_t)written >= sizeof(out_path)) {
-                    set_error(err_buf, err_buf_len, "Entry path too long: %s", entry_name);
-                    rc = -1;
-                    break;
-                }
-
-                size_t name_len = strlen(entry_name);
+                size_t name_len = (size_t)fi.size_filename;
                 uint32_t unix_mode = (uint32_t)(fi.external_fa >> 16);
                 bool is_dir = (name_len > 0 && entry_name[name_len - 1] == '/')
                     || ((unix_mode & S_IFMT) == S_IFDIR);
                 bool is_symlink = ((unix_mode & S_IFMT) == S_IFLNK);
 
                 if (is_dir) {
-                    if (mkdir_p(out_path, 0755) != 0) {
+                    int dir_fd = -1;
+                    if (open_or_create_dir_at(root_fd, entry_name, &dir_fd) != 0) {
                         set_error(err_buf, err_buf_len, "Failed to create directory %s: %s", entry_name, strerror(errno));
                         rc = -1;
                         break;
                     }
+                    close(dir_fd);
                 } else if (is_symlink) {
-                    if (ensure_parent_dir(out_path) != 0) {
-                        set_error(err_buf, err_buf_len, "Failed to create parent directory for symlink %s", entry_name);
+                    if (fi.uncompressed_size == 0 || fi.uncompressed_size >= SIGNA_MAX_SYMLINK_LEN) {
+                        set_error(err_buf, err_buf_len, "Blocked invalid symlink target length for %s", entry_name);
+                        rc = -1;
+                        break;
+                    }
+                    char parent_rel[PATH_MAX];
+                    char leaf_name[PATH_MAX];
+                    if (split_parent_and_leaf(entry_name, parent_rel, sizeof(parent_rel), leaf_name, sizeof(leaf_name)) != 0) {
+                        set_error(err_buf, err_buf_len, "Invalid symlink path %s", entry_name);
                         rc = -1;
                         break;
                     }
@@ -283,36 +392,66 @@ int signa_fast_unzip_cancellable(
                         break;
                     }
                     target[bytes_read] = '\0';
-                    if (!is_safe_symlink_target(entry_name, target)) {
+                    if (!is_safe_symlink_target(entry_name, target, (size_t)bytes_read)) {
                         set_error(err_buf, err_buf_len, "Blocked unsafe symlink target %s -> %s", entry_name, target);
                         rc = -1;
                         break;
                     }
-                    unlink(out_path);
-                    if (symlink(target, out_path) != 0) {
-                        set_error(err_buf, err_buf_len, "Failed to create symlink %s: %s", entry_name, strerror(errno));
+                    int parent_fd = -1;
+                    if (open_or_create_dir_at(root_fd, parent_rel, &parent_fd) != 0) {
+                        set_error(err_buf, err_buf_len, "Failed to create parent directory for symlink %s: %s", entry_name, strerror(errno));
                         rc = -1;
                         break;
                     }
+                    if (symlinkat(target, parent_fd, leaf_name) != 0) {
+                        int saved_errno = errno;
+                        close(parent_fd);
+                        set_error(err_buf, err_buf_len, "Failed to create symlink %s: %s", entry_name, strerror(saved_errno));
+                        rc = -1;
+                        break;
+                    }
+                    close(parent_fd);
                 } else {
-                    if (ensure_parent_dir(out_path) != 0) {
-                        set_error(err_buf, err_buf_len, "Failed to create parent directory for %s", entry_name);
+                    char parent_rel[PATH_MAX];
+                    char leaf_name[PATH_MAX];
+                    if (split_parent_and_leaf(entry_name, parent_rel, sizeof(parent_rel), leaf_name, sizeof(leaf_name)) != 0) {
+                        set_error(err_buf, err_buf_len, "Invalid file path %s", entry_name);
+                        rc = -1;
+                        break;
+                    }
+                    int parent_fd = -1;
+                    if (open_or_create_dir_at(root_fd, parent_rel, &parent_fd) != 0) {
+                        set_error(err_buf, err_buf_len, "Failed to create parent directory for %s: %s", entry_name, strerror(errno));
                         rc = -1;
                         break;
                     }
                     if (unzOpenCurrentFile(uf) != UNZ_OK) {
+                        close(parent_fd);
                         set_error(err_buf, err_buf_len, "Failed to open ZIP entry %s", entry_name);
                         rc = -1;
                         break;
                     }
-                    FILE *fp = fopen(out_path, "wb");
-                    if (!fp) {
+                    int fd = openat(parent_fd, leaf_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+                    if (fd < 0) {
+                        int saved_errno = errno;
                         unzCloseCurrentFile(uf);
-                        set_error(err_buf, err_buf_len, "Failed to create file %s: %s", entry_name, strerror(errno));
+                        close(parent_fd);
+                        set_error(err_buf, err_buf_len, "Failed to create file %s: %s", entry_name, strerror(saved_errno));
                         rc = -1;
                         break;
                     }
-                    int nread;
+                    FILE *fp = fdopen(fd, "wb");
+                    if (!fp) {
+                        int saved_errno = errno;
+                        close(fd);
+                        unlinkat(parent_fd, leaf_name, 0);
+                        unzCloseCurrentFile(uf);
+                        close(parent_fd);
+                        set_error(err_buf, err_buf_len, "Failed to create file stream for %s: %s", entry_name, strerror(saved_errno));
+                        rc = -1;
+                        break;
+                    }
+                    int nread = 0;
                     while ((nread = unzReadCurrentFile(uf, io_buf, SIGNA_ZIP_BUFFER_SIZE)) > 0) {
                         if (fwrite(io_buf, 1, (size_t)nread, fp) != (size_t)nread) {
                             set_error(err_buf, err_buf_len, "Write failed for %s: %s", entry_name, strerror(errno));
@@ -341,13 +480,15 @@ int signa_fast_unzip_cancellable(
                     }
                     int close_rc = unzCloseCurrentFile(uf);
                     if (rc != 0 || nread < 0 || close_rc != UNZ_OK) {
-                        if (rc == SIGNA_ZIP_CANCELLED) unlink(out_path);
+                        unlinkat(parent_fd, leaf_name, 0);
+                        close(parent_fd);
                         if (rc == 0) {
                             set_error(err_buf, err_buf_len, "Failed to extract entry %s", entry_name);
                             rc = -1;
                         }
                         break;
                     }
+                    close(parent_fd);
                 }
             }
 
@@ -366,6 +507,7 @@ int signa_fast_unzip_cancellable(
 
     free(io_buf);
     unzClose(uf);
+    close(root_fd);
     return rc;
 }
 
