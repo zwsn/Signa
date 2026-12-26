@@ -1,0 +1,56 @@
+name: Verify
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Privacy, SwiftPM and hostless tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+      - name: Generate project and run checks
+        run: |
+          xcodegen generate
+          git diff --exit-code --stat -- SignaApp/App/Info.plist SignaLiveActivity/Info.plist
+          ./scripts/verify.sh --quick
+
+  simulator:
+    name: Strict concurrency · iOS Simulator
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the selected SDKs
+        # Availability guards protect older devices, but the compiler needs the glass APIs.
+        run: |
+          xcodebuild -version
+          device_sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK: $device_sdk"
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          echo "iOS Simulator SDK: $sdk"
+          if (( ${sdk%%.*} < 26 )); then
+            echo "::error::iOS Simulator SDK 26 or newer is required"
+            exit 1
+          fi
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+      - name: Build unsigned with complete concurrency checks and warnings as errors
+        run: ./scripts/verify.sh --simulator-only
