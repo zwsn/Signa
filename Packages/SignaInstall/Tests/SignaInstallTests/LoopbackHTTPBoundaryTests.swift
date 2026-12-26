@@ -162,6 +162,31 @@ final class LoopbackHTTPBoundaryTests: XCTestCase {
         }
     }
 
+    func testHeaderLimitCountsTerminatorAndSuppressesBodyForOversizedHEAD() async throws {
+        try sample.write(to: file)
+        let port = try await server.start(servingFileAt: file)
+        let limit = 16 * 1024
+        func probe(_ method: String, bytes: Int, terminated: Bool = true) throws -> LoopbackPeer.Reply {
+            let peer = try LoopbackPeer(port: port)
+            let prefix = "\(method) /app.ipa HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nX-Fill: "
+            let ending = terminated ? "\r\n\r\n" : ""
+            let padding = String(repeating: "x", count: bytes - prefix.utf8.count - ending.utf8.count)
+            try peer.send(prefix + padding + ending)
+            return try peer.receive()
+        }
+        XCTAssertEqual(try probe("GET", bytes: limit).body, sample)
+        for terminated in [true, false] {
+            let get = try probe("GET", bytes: limit + 1, terminated: terminated)
+            let head = try probe("HEAD", bytes: limit + 1, terminated: terminated)
+            XCTAssertEqual(get.status, 431)
+            XCTAssertEqual(get.fields["content-length"], "\(get.body.count)")
+            XCTAssertFalse(get.body.isEmpty)
+            XCTAssertEqual(head.status, 431)
+            XCTAssertEqual(head.fields, get.fields)
+            XCTAssertTrue(head.body.isEmpty)
+        }
+    }
+
     func testEmptyFileHasConsistentZeroLengthAndNoSatisfiableStartOffset() async throws {
         try Data().write(to: file)
         let port = try await server.start(servingFileAt: file)
