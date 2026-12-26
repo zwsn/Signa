@@ -79,25 +79,28 @@ public enum SignatureIntegrityVerifier {
         deviceUDID: String? = nil,
         now: Date = Date()
     ) -> VerificationReport {
-        let fm = FileManager.default
+        guard appBundleURL.isFileURL, (try? BundleEntry.directoryIfPresent(appBundleURL)) == true else {
+            return VerificationReport(checks: [
+                VerificationCheck(kind: .codeSignature, outcome: .failed(
+                    reason: "The signed app bundle is missing or invalid.",
+                    repair: "Verify the source IPA is intact and re-import it."
+                ))
+            ])
+        }
 
         // 1. Parse main Info.plist
-        let infoURL = appBundleURL.appendingPathComponent("Info.plist")
-        let mainInfo = (try? Data(contentsOf: infoURL))
+        let infoData = BundleEntry.regularFile(named: "Info.plist", inside: appBundleURL)
+            .flatMap { try? Data(contentsOf: $0) }
+        let mainInfo = infoData
             .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
         let mainBundleID = mainInfo?["CFBundleIdentifier"] as? String
         let mainExecutableName = mainInfo?["CFBundleExecutable"] as? String
+        let mainExecutable = mainExecutableName.flatMap { BundleEntry.regularFile(named: $0, inside: appBundleURL) }
 
         // 2. Embedded provisioning profile (primary defense against 0xe8008015)
-        let embeddedURL = appBundleURL.appendingPathComponent("embedded.mobileprovision")
         var parsedProfile: ProvisioningProfile?
         let embeddedOutcome: VerificationCheckOutcome
-        if !fm.fileExists(atPath: embeddedURL.path) {
-            embeddedOutcome = .failed(
-                reason: "embedded.mobileprovision is missing from the signed app bundle (triggers iOS 0xe8008015).",
-                repair: "Re-sign the app with a valid provisioning profile selected."
-            )
-        } else {
+        if let embeddedURL = BundleEntry.regularFile(named: "embedded.mobileprovision", inside: appBundleURL) {
             do {
                 let profile = try MobileProvisionParser.parse(fileAt: embeddedURL)
                 parsedProfile = profile
@@ -108,6 +111,11 @@ public enum SignatureIntegrityVerifier {
                     repair: "Re-import a valid .mobileprovision file and sign again."
                 )
             }
+        } else {
+            embeddedOutcome = .failed(
+                reason: "embedded.mobileprovision is missing from the signed app bundle (triggers iOS 0xe8008015).",
+                repair: "Re-sign the app with a valid provisioning profile selected."
+            )
         }
 
         // 3. Team ID & Certificate match
@@ -146,22 +154,13 @@ public enum SignatureIntegrityVerifier {
 
         // 4. Code signature structure (`_CodeSignature/CodeResources` + `LC_CODE_SIGNATURE`)
         let codeSignatureOutcome: VerificationCheckOutcome
-        let codeResourcesURL = appBundleURL
-            .appendingPathComponent("_CodeSignature", isDirectory: true)
-            .appendingPathComponent("CodeResources")
-        if !fm.fileExists(atPath: codeResourcesURL.path) {
+        if BundleEntry.codeResources(in: appBundleURL) == nil {
             codeSignatureOutcome = .failed(
                 reason: "_CodeSignature/CodeResources is missing.",
                 repair: "Re-run signing so the bundle seal is generated."
             )
         } else if let execName = mainExecutableName, !execName.isEmpty {
-            let execURL = appBundleURL.appendingPathComponent(execName)
-            if !fm.fileExists(atPath: execURL.path) {
-                codeSignatureOutcome = .failed(
-                    reason: "Main executable '\(execName)' declared in Info.plist was not found.",
-                    repair: "Verify the source IPA is intact and re-import it."
-                )
-            } else {
+            if let execURL = mainExecutable {
                 do {
                     let hasLC = try MachOSignatureInspector.hasCodeSignatureLoadCommand(at: execURL)
                     codeSignatureOutcome = hasLC
@@ -176,6 +175,11 @@ public enum SignatureIntegrityVerifier {
                         repair: "Ensure the app binary is valid 64-bit Mach-O and re-sign."
                     )
                 }
+            } else {
+                codeSignatureOutcome = .failed(
+                    reason: "Main executable '\(execName)' declared in Info.plist was not found.",
+                    repair: "Verify the source IPA is intact and re-import it."
+                )
             }
         } else {
             codeSignatureOutcome = .failed(
@@ -226,12 +230,8 @@ public enum SignatureIntegrityVerifier {
                     // Explicit Full-Entitlement profiles intentionally allow any Info.plist CFBundleIdentifier
                     // (enabling cloning & multi-install) as long as the Mach-O CodeSignature entitlements
                     // keep the profile's own explicit application-identifier.
-                    var signedAppID: String?
-                    if let execName = mainExecutableName, !execName.isEmpty {
-                        let execURL = appBundleURL.appendingPathComponent(execName)
-                        if let ent = MachOSignatureInspector.embeddedEntitlementsPlist(at: execURL) {
-                            signedAppID = ent["application-identifier"] as? String
-                        }
+                    let signedAppID = mainExecutable.flatMap {
+                        MachOSignatureInspector.embeddedEntitlementsPlist(at: $0)?["application-identifier"] as? String
                     }
                     if let signedAppID, !signedAppID.isEmpty, signedAppID != profile.applicationIdentifier {
                         bundleIDOutcome = .failed(
@@ -267,8 +267,7 @@ public enum SignatureIntegrityVerifier {
                 var broken: String?
                 for ext in remainingExtensions {
                     let extURL = appBundleURL.appendingPathComponent(ext.relativePath, isDirectory: true)
-                    let extProfileURL = extURL.appendingPathComponent("embedded.mobileprovision")
-                    guard fm.fileExists(atPath: extProfileURL.path),
+                    guard let extProfileURL = BundleEntry.regularFile(named: "embedded.mobileprovision", inside: extURL),
                           let extProfile = try? MobileProvisionParser.parse(fileAt: extProfileURL)
                     else {
                         broken = "Extension '\(ext.displayName)' is missing a valid embedded.mobileprovision."

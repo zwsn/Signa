@@ -36,4 +36,10 @@ enum BundleEntry {
               let data = try? Data(contentsOf: file) else { return nil }
         return try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
     }
+
+    static func codeResources(in bundle: URL) -> URL? {
+        let directory = bundle.appendingPathComponent("_CodeSignature", isDirectory: true)
+        guard (try? directoryIfPresent(directory)) == true else { return nil }
+        return regularFile(named: "CodeResources", inside: directory)
+    }
 }
