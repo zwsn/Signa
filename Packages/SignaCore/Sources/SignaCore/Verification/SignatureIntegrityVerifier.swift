@@ -152,39 +152,30 @@ public enum SignatureIntegrityVerifier {
             teamCertOutcome = .notRun
         }
 
-        // 4. Code signature structure (`_CodeSignature/CodeResources` + `LC_CODE_SIGNATURE`)
+        // 4. Match signed bundle metadata against the executable's CodeDirectory.
         let codeSignatureOutcome: VerificationCheckOutcome
-        if BundleEntry.codeResources(in: appBundleURL) == nil {
-            codeSignatureOutcome = .failed(
-                reason: "_CodeSignature/CodeResources is missing.",
-                repair: "Re-run signing so the bundle seal is generated."
-            )
-        } else if let execName = mainExecutableName, !execName.isEmpty {
-            if let execURL = mainExecutable {
-                do {
-                    let hasLC = try MachOSignatureInspector.hasCodeSignatureLoadCommand(at: execURL)
-                    codeSignatureOutcome = hasLC
-                        ? .passed(detail: "CodeResources & LC_CODE_SIGNATURE present")
-                        : .failed(
-                            reason: "Executable '\(execName)' is missing a valid LC_CODE_SIGNATURE load command.",
-                            repair: "Re-sign the app to embed a Mach-O code signature."
-                        )
-                } catch {
-                    codeSignatureOutcome = .failed(
-                        reason: "Unable to inspect Mach-O signature: \(error.localizedDescription)",
-                        repair: "Ensure the app binary is valid 64-bit Mach-O and re-sign."
+        if let resources = BundleEntry.codeResources(in: appBundleURL) {
+            if let executable = mainExecutable, let infoData, let identifier = mainBundleID,
+               !identifier.isEmpty {
+                let matches = MachOSignatureInspector.matchesBundleMetadata(
+                    at: executable, identifier: identifier, info: infoData, resourcesURL: resources
+                )
+                codeSignatureOutcome = matches
+                    ? .passed(detail: "CodeResources & LC_CODE_SIGNATURE present")
+                    : .failed(
+                        reason: "The executable signature is missing, malformed or does not match the bundle metadata.",
+                        repair: "Re-sign the app to regenerate the signature and bundle seal."
                     )
-                }
             } else {
                 codeSignatureOutcome = .failed(
-                    reason: "Main executable '\(execName)' declared in Info.plist was not found.",
+                    reason: "The signed app is missing valid bundle metadata or its main executable.",
                     repair: "Verify the source IPA is intact and re-import it."
                 )
             }
         } else {
             codeSignatureOutcome = .failed(
-                reason: "Info.plist is missing CFBundleExecutable.",
-                repair: "Verify the source IPA bundle structure."
+                reason: "_CodeSignature/CodeResources is missing.",
+                repair: "Re-run signing so the bundle seal is generated."
             )
         }
 

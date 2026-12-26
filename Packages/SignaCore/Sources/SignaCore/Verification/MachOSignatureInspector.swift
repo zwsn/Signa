@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum MachOError: LocalizedError, Equatable {
@@ -100,25 +101,82 @@ public enum MachOSignatureInspector {
     /// Reads XML entitlements from the first slice, if present.
     public static func embeddedEntitlementsPlist(at binaryURL: URL) -> [String: Any]? {
         guard let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
-              let signature = try? signatureRanges(in: data).first,
-              signature.count >= 12 else { return nil }
-        let start = signature.lowerBound
-        guard readUInt32BE(data, at: start) == 0xFADE_0CC0 else { return nil }
-        let size = Int(readUInt32BE(data, at: start + 4))
-        let count = Int(readUInt32BE(data, at: start + 8))
-        guard size <= signature.count, (1...64).contains(count), 12 + 8 * count <= size else { return nil }
-        for index in 0..<count {
-            let record = start + 12 + 8 * index
-            let offset = Int(readUInt32BE(data, at: record + 4))
-            guard offset >= 12 + 8 * count, offset <= size - 8 else { return nil }
-            let blob = start + offset
-            guard readUInt32BE(data, at: blob) == 0xFADE_7171 else { continue }
-            let length = Int(readUInt32BE(data, at: blob + 4))
-            guard length > 8, length <= size - offset else { return nil }
-            let plist = data[(blob + 8)..<(blob + length)]
-            return try? PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
+              let range = try? signatureRanges(in: data).first,
+              let xml = blobs(in: data[range])?[5],
+              readUInt32BE(xml, at: 0) == 0xFADE_7171 else { return nil }
+        return try? PropertyListSerialization.propertyList(from: xml.dropFirst(8), format: nil) as? [String: Any]
+    }
+
+    /// Check the metadata sealed by each CodeDirectory. This does not authenticate
+    /// the signer or rehash executable pages and individual resource files.
+    static func matchesBundleMetadata(at binaryURL: URL, identifier: String, info: Data, resourcesURL: URL) -> Bool {
+        guard let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
+              let ranges = try? signatureRanges(in: data), !ranges.isEmpty,
+              let resources = try? Data(contentsOf: resourcesURL, options: .mappedIfSafe),
+              !resources.isEmpty else { return false }
+
+        // Reuse metadata digests across architectures with the same hash type.
+        var digests: [UInt8: (info: Data, resources: Data)] = [:]
+        for range in ranges {
+            guard let slots = blobs(in: data[range]), slots[0] != nil else { return false }
+            for (slot, directory) in slots where slot == 0 || (0x1000..<0x1005).contains(slot) {
+                guard directory.count >= 44, readUInt32BE(directory, at: 0) == 0xFADE_0C02 else { return false }
+                let hashes = Int(readUInt32BE(directory, at: 16))
+                let name = Int(readUInt32BE(directory, at: 20))
+                let special = Int(readUInt32BE(directory, at: 24))
+                let pages = Int(readUInt32BE(directory, at: 28))
+                let width = Int(directory[directory.startIndex + 36])
+                let type = directory[directory.startIndex + 37]
+                guard width > 0, hashes <= directory.count,
+                      pages > 0, pages <= (directory.count - hashes) / width,
+                      special >= 3, special <= hashes / width,
+                      name >= 44, name + identifier.utf8.count < hashes - special * width else { return false }
+                let idStart = directory.startIndex + name
+                let idEnd = idStart + identifier.utf8.count
+                guard directory[idEnd] == 0, directory[idStart..<idEnd].elementsEqual(identifier.utf8) else { return false }
+
+                if digests[type] == nil {
+                    guard let infoHash = digest(info, type: type),
+                          let resourceHash = digest(resources, type: type) else { return false }
+                    digests[type] = (infoHash, resourceHash)
+                }
+                let base = directory.startIndex + hashes
+                // Info.plist and CodeResources are special slots -1 and -3.
+                guard let expected = digests[type], width == expected.info.count,
+                      directory[(base - width)..<base] == expected.info,
+                      directory[(base - 3 * width)..<(base - 2 * width)] == expected.resources else { return false }
+            }
         }
-        return nil
+        return true
+    }
+
+    private static func digest(_ data: Data, type: UInt8) -> Data? {
+        switch type {
+        case 1: Data(Insecure.SHA1.hash(data: data)) // Legacy primary CodeDirectory
+        case 2: Data(SHA256.hash(data: data))
+        case 3: Data(SHA256.hash(data: data).prefix(20))
+        case 4: Data(SHA384.hash(data: data))
+        default: nil
+        }
+    }
+
+    private static func blobs(in signature: Data) -> [UInt32: Data]? {
+        guard signature.count >= 12, readUInt32BE(signature, at: 0) == 0xFADE_0CC0 else { return nil }
+        let size = Int(readUInt32BE(signature, at: 4))
+        let count = Int(readUInt32BE(signature, at: 8))
+        guard size <= signature.count, (1...64).contains(count), 12 + 8 * count <= size else { return nil }
+        var slots: [UInt32: Data] = [:]
+        for index in 0..<count {
+            let record = 12 + 8 * index
+            let slot = readUInt32BE(signature, at: record)
+            let offset = Int(readUInt32BE(signature, at: record + 4))
+            guard offset >= 12 + 8 * count, offset <= size - 8, slots[slot] == nil else { return nil }
+            let length = Int(readUInt32BE(signature, at: offset + 4))
+            guard length >= 8, length <= size - offset else { return nil }
+            let start = signature.startIndex + offset
+            slots[slot] = signature[start..<(start + length)]
+        }
+        return slots
     }
 
     private static func readUInt32(_ data: Data, at offset: Int, swap: Bool) -> UInt32 {
