@@ -91,67 +91,141 @@ public enum OCSPClient {
         candidates.first { $0.subjectNameSHA1 == cert.issuerNameSHA1 }
     }
 
-    /// Parses an RFC 6960 DER `OCSPResponse` into an `OCSPStatus`.
+    /// Decode one unambiguous RFC 6960 response. Parsing alone does not authenticate the responder.
     public static func parseResponseDER(_ data: Data) throws -> OCSPStatus {
+        try parseResponseDER(data, now: Date())
+    }
+
+    static func parseResponseDER(
+        _ data: Data, now: Date,
+        matching request: (cert: X509CertificateInfo, issuer: X509CertificateInfo)? = nil
+    ) throws -> OCSPStatus {
         let root = try DERParser.parseRoot(data)
         guard root.tag == 0x30 else { throw OCSPError.invalidResponse }
         let top = try root.children()
-        guard let statusNode = top.first, statusNode.tag == 0x0A, let statusByte = statusNode.value.first else {
-            throw OCSPError.invalidResponse
-        }
-        guard statusByte == 0 else {
-            throw OCSPError.responseStatusNotSuccessful(Int(statusByte))
-        }
-        guard top.count >= 2, top[1].tag == 0xA0, let responseBytes = try top[1].children().first, responseBytes.tag == 0x30 else {
-            throw OCSPError.missingBasicResponse
-        }
-        let rbFields = try responseBytes.children()
-        guard rbFields.count >= 2 else { throw OCSPError.missingBasicResponse }
-        let responseTypeOID = try rbFields[0].decodeOID()
-        guard responseTypeOID == basicOCSPResponseOID else {
-            throw OCSPError.unexpectedResponseType
-        }
-        guard rbFields[1].tag == 0x04 else { throw OCSPError.invalidResponse }
+        guard let status = top.first, status.tag == 0x0A, status.value.count == 1,
+              let code = status.value.first else { throw OCSPError.invalidResponse }
+        guard code == 0 else { throw OCSPError.responseStatusNotSuccessful(Int(code)) }
+        guard top.count == 2, top[1].tag == 0xA0 else { throw OCSPError.missingBasicResponse }
+        let bytes = try explicitValue(top[1], tag: 0x30).children()
+        guard bytes.count == 2, bytes[1].tag == 0x04 else { throw OCSPError.invalidResponse }
+        guard try bytes[0].decodeOID() == basicOCSPResponseOID else { throw OCSPError.unexpectedResponseType }
 
-        let basicResp = try DERParser.parseRoot(rbFields[1].value)
-        guard basicResp.tag == 0x30, let tbsRespData = try basicResp.children().first, tbsRespData.tag == 0x30 else {
+        let basic = try DERParser.parseRoot(bytes[1].value)
+        guard basic.tag == 0x30 else { throw OCSPError.invalidResponse }
+        let fields = try basic.children()
+        guard fields.count == 3 || (fields.count == 4 && fields[3].tag == 0xA0),
+              fields[0].tag == 0x30, fields[1].tag == 0x30,
+              fields[2].tag == 0x03, fields[2].value.count > 1, fields[2].value.first == 0 else {
             throw OCSPError.invalidResponse
         }
-        let rdFields = try tbsRespData.children()
-        var idx = 0
-        // Optional [0] EXPLICIT version
-        if idx < rdFields.count && rdFields[idx].tag == 0xA0 {
-            idx += 1
+        let signatureAlgorithm = try fields[1].children()
+        guard (1...2).contains(signatureAlgorithm.count) else { throw OCSPError.invalidResponse }
+        _ = try signatureAlgorithm[0].decodeOID()
+        if fields.count == 4 { _ = try explicitValue(fields[3], tag: 0x30) }
+        let response = try fields[0].children()
+        let start: Int
+        if response.first?.tag == 0xA0 {
+            guard try explicitValue(response[0], tag: 0x02).value == Data([0]) else { throw OCSPError.invalidResponse }
+            start = 1
+        } else {
+            start = 0
         }
-        // responderID, producedAt, responses (SEQUENCE OF SingleResponse)
-        guard rdFields.count >= idx + 3, rdFields[idx + 2].tag == 0x30 else {
-            throw OCSPError.invalidResponse
+        guard response.count == start + 3 || (response.count == start + 4 && response[start + 3].tag == 0xA1),
+              response[start].tag == 0xA1 || response[start].tag == 0xA2,
+              response[start + 2].tag == 0x30 else { throw OCSPError.invalidResponse }
+        if response[start].tag == 0xA2 {
+            guard try explicitValue(response[start], tag: 0x04).value.count == 20 else { throw OCSPError.invalidResponse }
+        } else {
+            _ = try explicitValue(response[start], tag: 0x30)
         }
-        guard let singleResponse = try rdFields[idx + 2].children().first, singleResponse.tag == 0x30 else {
-            throw OCSPError.invalidResponse
-        }
-        let srFields = try singleResponse.children()
-        // SingleResponse ::= SEQUENCE { certID, certStatus, thisUpdate, ... }
-        guard srFields.count >= 2 else { throw OCSPError.invalidResponse }
-        let certStatusNode = srFields[1]
+        guard try date(response[start + 1]) <= now else { throw OCSPError.invalidResponse }
+        if response.count == start + 4 { _ = try explicitValue(response[start + 3], tag: 0x30) }
 
-        switch certStatusNode.tag {
-        case 0x80: // [0] IMPLICIT good NULL
+        // A responder may include other certificates. Never return the first row blindly,
+        // or let a second matching row override the first one.
+        var match: [DERNode]?
+        let singles = try response[start + 2].children()
+        guard request != nil || singles.count == 1 else { throw OCSPError.invalidResponse }
+        for single in singles {
+            guard single.tag == 0x30 else { throw OCSPError.invalidResponse }
+            let row = try single.children()
+            guard (3...5).contains(row.count), row[0].tag == 0x30 else { throw OCSPError.invalidResponse }
+            guard try matches(row[0], request: request) else { continue }
+            guard match == nil else { throw OCSPError.invalidResponse }
+            match = row
+        }
+        guard let match else { throw OCSPError.invalidResponse }
+        return try parseStatus(match, now: now)
+    }
+
+    private static func matches(
+        _ node: DERNode, request: (cert: X509CertificateInfo, issuer: X509CertificateInfo)?
+    ) throws -> Bool {
+        let id = try node.children()
+        guard id.count == 4, id[0].tag == 0x30, id[1].tag == 0x04, id[2].tag == 0x04,
+              id[3].tag == 0x02, let first = id[3].value.first, first < 0x80 else {
+            throw OCSPError.invalidResponse
+        }
+        if first == 0, let second = id[3].value.dropFirst().first, second < 0x80 {
+            throw OCSPError.invalidResponse
+        }
+        let algorithm = try id[0].children()
+        guard algorithm.count == 1 || (algorithm.count == 2 && algorithm[1].raw == DERParser.encodeNull()) else {
+            throw OCSPError.invalidResponse
+        }
+        guard try algorithm[0].decodeOID() == sha1OID else { return false }
+        guard id[1].value.count == 20, id[2].value.count == 20 else { throw OCSPError.invalidResponse }
+        guard let request else { return true }
+        return id[1].value == request.issuer.subjectNameSHA1
+            && id[2].value == request.issuer.subjectPublicKeySHA1
+            && id[3].value == request.cert.serialNumber
+    }
+
+    private static func explicitValue(_ wrapper: DERNode, tag: UInt8) throws -> DERNode {
+        let children = try wrapper.children()
+        guard children.count == 1, children[0].tag == tag else { throw OCSPError.invalidResponse }
+        return children[0]
+    }
+
+    private static func date(_ node: DERNode) throws -> Date {
+        guard node.tag == 0x18, node.value.count == 15, node.value.prefix(14).allSatisfy({ (48...57).contains($0) }),
+              let date = node.decodeASN1Date() else { throw OCSPError.invalidResponse }
+        return date
+    }
+
+    private static func parseStatus(_ row: [DERNode], now: Date) throws -> OCSPStatus {
+        // RFC 6960 §4.2.2.1: nextUpdate is optional; when present it bounds freshness.
+        guard try date(row[2]) <= now else { throw OCSPError.invalidResponse }
+        var index = 3
+        if row.count > index, row[index].tag == 0xA0 {
+            guard try date(explicitValue(row[index], tag: 0x18)) >= now else { throw OCSPError.invalidResponse }
+            index += 1
+        }
+        if row.count > index {
+            guard row.count == index + 1, row[index].tag == 0xA1 else { throw OCSPError.invalidResponse }
+            _ = try explicitValue(row[index], tag: 0x30)
+        }
+
+        let status = row[1]
+        switch status.tag {
+        case 0x80 where status.value.isEmpty:
             return .active
-        case 0xA1: // [1] IMPLICIT RevokedInfo SEQUENCE
-            let revokedFields = try certStatusNode.children()
-            let revocationTime = revokedFields.first?.decodeASN1Date()
+        case 0x82 where status.value.isEmpty:
+            return .unknown(reason: "OCSP responder reported status unknown.")
+        case 0xA1:
+            let revoked = try status.children()
+            guard (1...2).contains(revoked.count) else { throw OCSPError.invalidResponse }
+            let time = try date(revoked[0])
+            guard time <= now else { throw OCSPError.invalidResponse }
             var reason: String?
-            if revokedFields.count >= 2,
-               revokedFields[1].tag == 0xA0,
-               let enumNode = try revokedFields[1].children().first,
-               enumNode.tag == 0x0A,
-               let code = enumNode.value.first {
+            if revoked.count == 2 {
+                guard revoked[1].tag == 0xA0 else { throw OCSPError.invalidResponse }
+                let value = try explicitValue(revoked[1], tag: 0x0A).value
+                guard value.count == 1, let code = value.first else { throw OCSPError.invalidResponse }
                 reason = revocationReasonName(code)
             }
-            return .revoked(date: revocationTime, reason: reason)
-        case 0x82: // [2] IMPLICIT unknown NULL
-            return .unknown(reason: "OCSP responder reported status unknown.")
+            return .revoked(date: time, reason: reason)
         default:
             throw OCSPError.invalidResponse
         }
@@ -169,7 +243,7 @@ public enum OCSPClient {
         let requestDER = buildRequestDER(cert: cert, issuer: issuer)
         do {
             let responseDER = try await transport.sendOCSPRequest(requestDER, to: url)
-            return try parseResponseDER(responseDER)
+            return try parseResponseDER(responseDER, now: Date(), matching: (cert, issuer))
         } catch let urlError as URLError {
             switch urlError.code {
             case .notConnectedToInternet,
@@ -198,6 +272,9 @@ public enum OCSPClient {
         case 4: "superseded"
         case 5: "cessationOfOperation"
         case 6: "certificateHold"
+        case 8: "removeFromCRL"
+        case 9: "privilegeWithdrawn"
+        case 10: "aACompromise"
         default: "reason(\(code))"
         }
     }
