@@ -245,6 +245,14 @@ final class SignaEngineTests: XCTestCase {
         let p12Data = try Data(contentsOf: p12URL)
         let certDERData = try Data(contentsOf: certDER)
         let certInfo = try X509CertificateParser.parse(der: certDERData)
+        #if os(macOS) && compiler(>=6.0)
+        if #available(macOS 15, *) {
+            let inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: "testpass")
+            XCTAssertEqual(inspected.leaf.sha256Fingerprint, certInfo.sha256Fingerprint)
+            XCTAssertFalse(inspected.chain.contains { $0.sha256Fingerprint == inspected.leaf.sha256Fingerprint })
+            XCTAssertNotNil(OCSPClient.findIssuer(for: inspected.leaf, in: inspected.chain))
+        }
+        #endif
 
         // 2. Build real CMS .mobileprovision embedding that certificate
         let profPlist: [String: Any] = [

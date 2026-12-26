@@ -189,7 +189,15 @@ public enum PKCS12Inspector {
         p12Data: Data,
         password: String
     ) throws -> (leaf: X509CertificateInfo, chain: [X509CertificateInfo]) {
+        #if os(macOS) && compiler(>=6.0)
+        var options: [String: Any] = [kSecImportExportPassphrase as String: password]
+        if #available(macOS 15, *) {
+            // Inspecting a bundle must not implicitly install its credentials on the host.
+            options[kSecImportToMemoryOnly as String] = true
+        }
+        #else
         let options: [String: Any] = [kSecImportExportPassphrase as String: password]
+        #endif
         var rawItems: CFArray?
         let status = SecPKCS12Import(p12Data as CFData, options as CFDictionary, &rawItems)
         guard status == errSecSuccess else {
@@ -214,10 +222,9 @@ public enum PKCS12Inspector {
 
         var chain: [X509CertificateInfo] = []
         if let rawChain = first[kSecImportItemCertChain as String] as? [SecCertificate] {
-            for item in rawChain {
+            for item in rawChain where !CFEqual(item, cert) {
                 let chainDER = SecCertificateCopyData(item) as Data
-                if let info = try? X509CertificateParser.parse(der: chainDER),
-                   info.sha256Fingerprint != leaf.sha256Fingerprint {
+                if let info = try? X509CertificateParser.parse(der: chainDER) {
                     chain.append(info)
                 }
             }
