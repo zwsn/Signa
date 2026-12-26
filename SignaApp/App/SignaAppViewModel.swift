@@ -770,15 +770,12 @@ public final class SignaAppViewModel {
     }
 
     private func ingestProviderCertificate(_ payload: VerifiedCertSyncPayload) throws -> CertificateIdentity {
-        let identity = try ingestCertificate(
+        try ingestCertificate(
             p12Data: payload.p12Data,
             password: payload.p12Password,
-            profilePayloads: payload.profiles.map(\.data)
+            profilePayloads: payload.profiles.map(\.data),
+            deviceUDID: payload.deviceUDID
         )
-        if let udid = payload.deviceUDID?.trimmingCharacters(in: .whitespacesAndNewlines), !udid.isEmpty {
-            boundOrderUDID = udid
-        }
-        return identity
     }
 
     @discardableResult
@@ -873,8 +870,10 @@ public final class SignaAppViewModel {
     private func ingestCertificate(
         p12Data: Data,
         password: String,
-        profilePayloads: [Data]
+        profilePayloads: [Data],
+        deviceUDID: String? = nil
     ) throws -> CertificateIdentity {
+        guard let stateStore else { throw CocoaError(.fileWriteNoPermission) }
         let inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: password)
         let certInfo = inspected.leaf
         let parsedProfiles = try profilePayloads.map { try MobileProvisionParser.parse(data: $0) }
@@ -898,18 +897,6 @@ public final class SignaAppViewModel {
             }
         }
 
-        // Resolve/create the destination before modifying any credentials.
-        let key = identities.first { $0.id == certInfo.sha256Fingerprint }?.materialKey ?? certInfo.sha256Fingerprint
-        let profilesDir = try managedProfilesDirectory(for: key)
-        try keychainStore.storeCertificateMaterial(
-            fingerprint: key, p12: p12Data, password: password
-        ) {
-            for (profile, rawData) in zip(parsedProfiles, profilePayloads) {
-                let dest = profilesDir.appendingPathComponent("\(profile.uuid).mobileprovision")
-                try rawData.write(to: dest, options: .atomic)
-            }
-        }
-
         let initialOCSP: OCSPStatus = {
             if let notAfter = certInfo.notAfter, notAfter <= Date() {
                 return .expired
@@ -918,20 +905,9 @@ public final class SignaAppViewModel {
         }()
 
         let teamID = certInfo.teamID ?? parsedProfiles.first?.primaryTeamID ?? ""
-        if let existingIdx = identities.firstIndex(where: { $0.id == certInfo.sha256Fingerprint }) {
-            var updated = identities[existingIdx]
-            for profile in parsedProfiles { updated.mergeProfile(profile) }
-            if updated.defaultProfileUUID == nil {
-                updated.defaultProfileUUID = updated.matchingExplicitProfile()?.uuid ?? updated.profiles.first?.uuid
-            }
-            identities[existingIdx] = updated
-            selectedIdentityID = updated.id
-            selectedProfileUUID = updated.defaultProfileUUID
-            Task { await refreshOCSPStatus(using: inspected) }
-            return updated
-        }
-
-        var identity = CertificateIdentity(
+        let existingIndex = identities.firstIndex { $0.id == certInfo.sha256Fingerprint }
+        let previous = existingIndex.map { identities[$0] }
+        var identity = previous ?? CertificateIdentity(
             commonName: certInfo.commonName,
             teamID: teamID,
             sha1Fingerprint: certInfo.sha1Fingerprint,
@@ -939,13 +915,51 @@ public final class SignaAppViewModel {
             notBefore: certInfo.notBefore,
             notAfter: certInfo.notAfter,
             ocspResponderURLs: certInfo.ocspResponderURLs,
-            ocspStatus: initialOCSP,
-            profiles: parsedProfiles
+            ocspStatus: initialOCSP
         )
-        identity.defaultProfileUUID = identity.matchingExplicitProfile()?.uuid ?? parsedProfiles.first?.uuid
-        identities.insert(identity, at: 0)
-        selectedIdentityID = identity.id
-        selectedProfileUUID = identity.defaultProfileUUID
+        var payloads = [String: Data]()
+        for (profile, data) in zip(parsedProfiles, profilePayloads) {
+            identity.mergeProfile(profile)
+            payloads[profile.uuid] = data
+        }
+        if identity.defaultProfileUUID == nil {
+            identity.defaultProfileUUID = identity.matchingExplicitProfile()?.uuid ?? identity.profiles.first?.uuid
+        }
+        identity.materialGeneration = UUID()
+        var proposal = stateSnapshot
+        if let existingIndex {
+            proposal.identities[existingIndex] = identity
+        } else {
+            proposal.identities.insert(identity, at: 0)
+        }
+        proposal.selectedIdentityID = identity.id
+        proposal.selectedProfileUUID = identity.defaultProfileUUID
+        if let udid = deviceUDID?.trimmingCharacters(in: .whitespacesAndNewlines), !udid.isEmpty {
+            proposal.boundOrderUDID = udid
+            proposal.knownDeviceUDID = udid
+        }
+
+        let change = try CertificateMaterialTransaction(
+            store: stateStore, keys: keychainStore, replacing: previous, with: identity
+        )
+        try change.publish(p12: p12Data, password: password, payloads: payloads) {
+            try stateStore.commitCertificateChange(proposal)
+        }
+        // No observer sees the replacement before its credentials and snapshot
+        // have committed. Do not schedule another identical debounced save.
+        isRestoringState = true
+        identities = proposal.identities
+        selectedIdentityID = proposal.selectedIdentityID
+        selectedProfileUUID = proposal.selectedProfileUUID
+        if boundOrderUDID != proposal.boundOrderUDID { boundOrderUDID = proposal.boundOrderUDID }
+        isRestoringState = false
+
+        if let signing = activeSigningTask, previous != nil {
+            // A queued signing job may still be about to read the old generation.
+            Task { await signing.value; change.retirePrevious() }
+        } else {
+            change.retirePrevious()
+        }
         Task { await refreshOCSPStatus(using: inspected) }
         return identity
     }

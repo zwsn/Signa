@@ -68,6 +68,7 @@ final class SignaStateStore: @unchecked Sendable {
         do {
             data = try Data(contentsOf: stateFileURL)
         } catch CocoaError.fileReadNoSuchFile {
+            CertificateMaterialTransaction.recover(in: baseDirectory, keys: keychainStore, activeKeys: nil)
             return nil
         }
         let decoder = JSONDecoder()
@@ -77,6 +78,12 @@ final class SignaStateStore: @unchecked Sendable {
             throw LoadError.unsupportedSchema
         }
 
+        CertificateMaterialTransaction.recover(
+            in: baseDirectory, keys: keychainStore,
+            activeKeys: Set(persisted.identities.map {
+                CertificateIdentity.materialKey(fingerprint: $0.sha256Fingerprint, generation: $0.materialGeneration)
+            })
+        )
         let fm = FileManager.default
         let restoredApps: [ImportedAppItem] = persisted.apps.compactMap { record in
             guard let ipaURL = resolveSafeURL(relativePath: record.relativeIPAPath),
