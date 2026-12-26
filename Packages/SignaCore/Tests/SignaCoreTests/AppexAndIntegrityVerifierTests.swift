@@ -30,14 +30,20 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
     }
 
     /// Structural fixture only. The macOS integration tests use actual ad hoc signatures.
-    private func metadataFixture(identifier: String, info: Data, resources: Data) -> Data {
-        let name = Data(identifier.utf8) + Data([0])
+    private func metadataFixture(identifier: String, team: String?, info: Data, resources: Data) -> Data {
+        var name = Data(identifier.utf8) + Data([0])
+        let teamOffset = team == nil ? 0 : UInt32(52 + name.count)
+        if let team {
+            name.append(contentsOf: team.utf8)
+            name.append(0)
+        }
         let hashes = Data(SHA256.hash(data: resources)) + Data(count: 32) + Data(SHA256.hash(data: info))
-        let hashOffset = UInt32(44 + name.count + hashes.count)
+        let hashOffset = UInt32(52 + name.count + hashes.count)
         let directoryLength = hashOffset + 32
         let words: [UInt32] = [
             0xFADE_0CC0, 20 + directoryLength, 1, 0, 20, // Embedded signature with one directory
-            0xFADE_0C02, directoryLength, 0x20001, 2, hashOffset, 44, 3, 1, 48, 0x2002_000C, 0,
+            0xFADE_0C02, directoryLength, 0x20200, 2, hashOffset, 52, 3, 1, 48, 0x2002_000C, 0,
+            0, teamOffset,
         ]
         return words.map(\.bigEndian).withUnsafeBytes { Data($0) } + name + hashes + Data(count: 32)
     }
@@ -46,6 +52,7 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         bundleID: String = "app.demo.ridge",
         execName: String = "Ridge",
         profileCMS: Data?,
+        signingTeam: String? = nil,
         includeCodeResources: Bool = true,
         includeMachOCodeSig: Bool = true,
         extensions: [(name: String, bundleID: String, pointID: String, profileCMS: Data?)] = []
@@ -66,7 +73,7 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         let files = ["Info.plist": Data(Insecure.SHA1.hash(data: infoData))]
         let resources: [String: Any] = ["files": files, "files2": [String: Any]()]
         let seal = try PropertyListSerialization.data(fromPropertyList: resources, format: .xml, options: 0)
-        let payload = metadataFixture(identifier: bundleID, info: infoData, resources: seal)
+        let payload = metadataFixture(identifier: bundleID, team: signingTeam, info: infoData, resources: seal)
         try makeMinimalMachO64(includeCodeSignature: includeMachOCodeSig, payload: payload)
             .write(to: dir.appendingPathComponent(execName))
 
@@ -393,6 +400,27 @@ final class AppexAndIntegrityVerifierTests: XCTestCase {
         XCTAssertFalse(watchReport.isVerified)
         if case .failed = watchReport.check(for: .extensionsIntegrity)?.outcome {} else {
             XCTFail("Expected Watch app to fail explicit profile extensionsIntegrity check")
+        }
+    }
+
+    func testSignedTeamMustAgreeWithTheEmbeddedProfileWhenPresent() throws {
+        let cms = try TestFixtures.wrapCMS(plist: TestFixtures.makeProfilePlist(
+            teamID: "TEST", appID: "TEST.*", allDevices: true, entitlements: [:]
+        ))
+        for team in ["TEST", "OTHER", "TEST2"] {
+            let app = try createMockApp(profileCMS: cms, signingTeam: team)
+            defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+            let report = SignatureIntegrityVerifier.verify(
+                appBundleURL: app, signingCertSHA1: nil, signingCertSHA256: nil, expectedTeamID: nil
+            )
+            if team == "TEST" {
+                XCTAssertTrue(report.isVerified)
+            } else {
+                XCTAssertFalse(report.isVerified)
+                guard case .failed = report.check(for: .codeSignature)?.outcome else {
+                    return XCTFail("The signed directory names a different team")
+                }
+            }
         }
     }
 
