@@ -134,12 +134,15 @@ struct SignaRootExpandableSearchHeader<RestingCapsuleContent: View, EmptyTrailin
                         .padding(.trailing, restingTrailingReservedWidth)
                         .accessibilityAddTraits(.isHeader)
                         .opacity(isSearching ? 0 : 1)
-                        .animation(
-                            reduceMotion
-                                ? .easeInOut(duration: 0.08)
-                                : (isSearching ? .easeOut(duration: 0.086) : .easeIn(duration: 0.16).delay(0.09)),
-                            value: isSearching
-                        )
+                        .transaction(value: isSearching) { tx in
+                            if reduceMotion {
+                                tx.animation = .easeInOut(duration: 0.08)
+                            } else if isSearching {
+                                tx.animation = nil
+                            } else {
+                                tx.animation = .easeIn(duration: 0.16).delay(0.09)
+                            }
+                        }
                         .allowsHitTesting(!isSearching)
                         .accessibilityHidden(isSearching)
 

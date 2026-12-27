@@ -179,22 +179,6 @@ struct AppsTabView: View {
                         importCircleMenuButton
                     }
                 )
-                .overlay(alignment: .topTrailing) {
-                    if !model.apps.isEmpty {
-                        appsHeaderImportMenuOverlay
-                            .padding(.top, 11)
-                            .padding(.trailing, SignaTheme.outerPadding + 3)
-                            .opacity(isSearching ? 0 : 1)
-                            .animation(
-                                reduceMotion
-                                    ? .easeInOut(duration: 0.08)
-                                    : (isSearching ? .easeOut(duration: 0.086) : .easeIn(duration: 0.16).delay(0.09)),
-                                value: isSearching
-                            )
-                            .allowsHitTesting(!isSearching)
-                            .accessibilityHidden(isSearching)
-                    }
-                }
             }
             .onChange(of: model.apps.isEmpty) { _, isEmpty in
                 if isEmpty && isSearching {
@@ -292,34 +276,26 @@ struct AppsTabView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Search")
 
-            // Keep exact 98 pt capsule geometry while hosting the native Menu outside the glass morph.
-            Color.clear
-                .frame(width: 46, height: 46)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var appsHeaderImportMenuOverlay: some View {
-        Menu {
-            Button {
-                activeSheet = .filePicker
+            Menu {
+                Button {
+                    activeSheet = .filePicker
+                } label: {
+                    Label("Import from Files", systemImage: "folder")
+                }
+                Button {
+                    activeSheet = .urlImporter
+                } label: {
+                    Label("Import from HTTPS URL", systemImage: "link")
+                }
             } label: {
-                Label("Import from Files", systemImage: "folder")
+                SignaGlyph(name: "plus", size: 19)
+                    .foregroundStyle(SignaTheme.primary)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Rectangle())
             }
-            Button {
-                activeSheet = .urlImporter
-            } label: {
-                Label("Import from HTTPS URL", systemImage: "link")
-            }
-        } label: {
-            SignaGlyph(name: "plus", size: 19)
-                .foregroundStyle(SignaTheme.primary)
-                .frame(width: 46, height: 46)
-                .contentShape(Rectangle())
+            .tint(SignaTheme.primary)
+            .accessibilityLabel("Import IPA")
         }
-        .tint(SignaTheme.primary)
-        .accessibilityLabel("Import IPA")
     }
 
     private var importCircleMenuButton: some View {
