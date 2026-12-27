@@ -106,7 +106,7 @@ private struct MeasuredSigningArc: View, Animatable {
     }
 }
 
-/// Mounted only for an active sign pass. A new measurement changes the strip,
+/// Mounted only for an active signing pipeline. A new measurement changes the strip,
 /// not this view's identity. Resuming creates a fresh epoch, not a catch-up tick.
 private struct SigningMotionClock<Content: View>: View {
     @State private var origin = Date.now
@@ -254,7 +254,7 @@ struct SigningPhaseRail: View {
                     }
                     .frame(width: 28, height: 28)
                     .anchorPreference(key: SigningMotionAnchors.self, value: .center) {
-                        phase == .sign && isCurrent ? .init(step: $0) : .init()
+                        isCurrent ? .init(step: $0) : .init()
                     }
                     Text(phase.shortLabel)
                         .font(.caption2.weight(isCurrent ? .bold : .medium))

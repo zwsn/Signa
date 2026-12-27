@@ -13,10 +13,11 @@ final class SigningMotionTests: XCTestCase {
 
     func testClockRequiresEveryRunningCondition() {
         XCTAssertTrue(running.isRunning)
+        let activePhases: Set<SigningPhase> = [.unpack, .prepare, .sign, .verify, .package]
         for phase in SigningPhase.allCases {
             var gate = running
             gate.phase = phase
-            XCTAssertEqual(gate.isRunning, phase == .sign)
+            XCTAssertEqual(gate.isRunning, activePhases.contains(phase), "\(phase)")
             XCTAssertTrue(gate.allowsInterpolation)
         }
         let blockers: [WritableKeyPath<SigningMotionGate, Bool>] = [

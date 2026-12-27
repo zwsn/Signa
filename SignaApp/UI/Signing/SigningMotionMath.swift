@@ -12,8 +12,10 @@ struct SigningMotionGate {
 
     var allowsInterpolation: Bool { !reduceMotion && !isLowPowerMode }
 
+    private static let runningPhases: Set<SigningPhase> = [.unpack, .prepare, .sign, .verify, .package]
+
     var isRunning: Bool {
-        !completed && !isFailed && phase == .sign && !confirmCancel
+        !completed && !isFailed && Self.runningPhases.contains(phase) && !confirmCancel
             && sceneActive && isVisible && allowsInterpolation
     }
 }
