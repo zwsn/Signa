@@ -171,6 +171,7 @@ struct AppsTabView: View {
                     namespace: searchMorphNamespace,
                     onDismissSearch: dismissSearch,
                     restingTrailingReservedWidth: !model.apps.isEmpty ? 110 : 60,
+                    entryTitleFade: 0.040,
                     restingCapsuleContent: {
                         appsHeaderCapsuleButtons
                     },

@@ -160,6 +160,7 @@ private final class BlankAreaSwipeController: UIViewController, UIGestureRecogni
     }
 
     func attachIfNeeded() {
+        guard isEnabled else { return }
         guard let collectionView = findNearbyCollectionView() else { return }
         if attachedCollectionView === collectionView, leftRecognizer != nil, rightRecognizer != nil {
             return
