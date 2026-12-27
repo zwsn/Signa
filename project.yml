@@ -106,6 +106,7 @@ targets:
     sources:
       - path: SignaLiveActivity
       - path: SignaApp/UI/LiveActivity/SignaLiveActivityViews.swift
+      - path: SignaApp/UI/LiveActivity/SignaLiveActivityPresentation.swift
       - path: SignaApp/Resources/Localizable.xcstrings
     info:
       path: SignaLiveActivity/Info.plist
@@ -160,6 +161,7 @@ targets:
       - path: SignaApp/App/BackgroundIPADownloadState.swift
       - path: SignaApp/App/SignaImageCache.swift
       - path: SignaApp/App/SignaLiveActivityController.swift
+      - path: SignaApp/UI/LiveActivity/SignaLiveActivityPresentation.swift
       - path: SignaApp/UI/Signing/SigningDraft.swift
       - path: SignaApp/UI/Signing/SigningMotionMath.swift
       - path: SignaApp/UI/Signing/VerificationSummary.swift
