@@ -100,6 +100,15 @@ struct CertificateStatusSheet: View {
                                     .background(SignaTheme.blockBg, in: Capsule())
                             }
                             .buttonStyle(.plain)
+                            .confirmationDialog("Remove certificate?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                                Button("Remove Certificate", role: .destructive) {
+                                    model.removeIdentity(id: identityID)
+                                    dismiss()
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("This deletes the stored key and profiles from this iPhone.")
+                            }
                         }
                         .padding(SignaTheme.outerPadding)
                     }
@@ -111,15 +120,6 @@ struct CertificateStatusSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
-            }
-            .confirmationDialog("Remove certificate?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("Remove Certificate", role: .destructive) {
-                    model.removeIdentity(id: identityID)
-                    dismiss()
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This deletes the stored key and profiles from this iPhone.")
             }
         }
     }

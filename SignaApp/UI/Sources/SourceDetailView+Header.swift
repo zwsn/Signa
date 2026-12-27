@@ -147,7 +147,8 @@ struct SourceDetailFloatingTopBar: View {
     let onDismissSearch: () -> Void
     let onRefresh: () -> Void
     let onOpenWebsite: (URL) -> Void
-    let onRequestRemove: () -> Void
+    @Binding var confirmRemove: Bool
+    let onConfirmRemove: () -> Void
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -301,7 +302,9 @@ struct SourceDetailFloatingTopBar: View {
                         Label("Open Website", systemImage: "safari")
                     }
                 }
-                Button(role: .destructive, action: onRequestRemove) {
+                Button(role: .destructive) {
+                    confirmRemove = true
+                } label: {
                     Label("Remove Source", systemImage: "trash")
                 }
             } label: {
@@ -312,6 +315,12 @@ struct SourceDetailFloatingTopBar: View {
             }
             .tint(SignaTheme.primary)
             .accessibilityLabel("More")
+            .confirmationDialog("Remove this source?", isPresented: $confirmRemove, titleVisibility: .visible) {
+                Button("Remove Source", role: .destructive, action: onConfirmRemove)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Apps you already downloaded stay safely in your Library.")
+            }
         }
         .padding(.horizontal, 3)
         .frame(height: 48)

@@ -42,14 +42,6 @@ struct SettingsTabView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sensoryFeedback(.impact(flexibility: .soft), trigger: copiedTick)
             .task { model.refreshStorageUsage() }
-            .confirmationDialog("Clear Cache?", isPresented: $confirmingClearCache, titleVisibility: .visible) {
-                Button("Clear Cache", role: .destructive) {
-                    model.clearCache()
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Clearing temporary cache keeps your Library, Signed apps, and certificates safe.")
-            }
             .sheet(isPresented: $showingConnectOrder) {
                 NavigationStack {
                     ConnectOrderView {
@@ -232,6 +224,14 @@ struct SettingsTabView: View {
                     }
                     .buttonStyle(SignaTintedPillButtonStyle())
                     .disabled(b.tempCacheBytes <= 0 || model.isImportingIPA || model.isSigningInProgress)
+                    .confirmationDialog("Clear Cache?", isPresented: $confirmingClearCache, titleVisibility: .visible) {
+                        Button("Clear Cache", role: .destructive) {
+                            model.clearCache()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Clearing temporary cache keeps your Library, Signed apps, and certificates safe.")
+                    }
                 }
 
                 GeometryReader { proxy in

@@ -96,7 +96,11 @@ struct SourceDetailView: View {
                     onDismissSearch: { dismissSearch() },
                     onRefresh: { Task { await refreshSourceAndMedia(sourceID: source.id) } },
                     onOpenWebsite: { openURL($0) },
-                    onRequestRemove: { confirmRemove = true }
+                    confirmRemove: $confirmRemove,
+                    onConfirmRemove: {
+                        model.removeSource(id: sourceID)
+                        dismiss()
+                    }
                 )
             } else {
                 VStack(spacing: 12) {
@@ -126,15 +130,6 @@ struct SourceDetailView: View {
                 searchFocused = false
                 isSearching = false
             }
-        }
-        .confirmationDialog("Remove this source?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove Source", role: .destructive) {
-                model.removeSource(id: sourceID)
-                dismiss()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Apps you already downloaded stay safely in your Library.")
         }
         .sheet(item: $versionPickerEntry) { entry in
             VersionPickerSheet(

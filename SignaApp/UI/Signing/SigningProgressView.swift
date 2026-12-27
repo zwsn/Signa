@@ -123,18 +123,10 @@ struct SigningProgressView: View {
             guard failed, let job, firedOutcomeJobIDs.insert(job.jobID).inserted else { return }
             failureRevealTick += 1
         }
-        .confirmationDialog("Cancel signing?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Cancel Signing", role: .destructive) {
-                // The dialog closes before the engine has necessarily stopped.
-                cancellingJobID = job?.jobID
-                Task {
-                    await model.cancelActiveJob()
-                    onBackToApps()
-                }
+        .onChange(of: job?.canCancel) { _, canCancel in
+            if canCancel != true {
+                confirmCancel = false
             }
-            Button("Keep Signing", role: .cancel) {}
-        } message: {
-            Text("Your original app will stay untouched in Library.")
         }
         .onAppear {
             isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -215,6 +207,19 @@ struct SigningProgressView: View {
                         foreground: SignaTheme.block,
                         background: SignaTheme.blockBg
                     ))
+                    .confirmationDialog("Cancel signing?", isPresented: $confirmCancel, titleVisibility: .visible) {
+                        Button("Cancel Signing", role: .destructive) {
+                            // The dialog closes before the engine has necessarily stopped.
+                            cancellingJobID = job.jobID
+                            Task {
+                                await model.cancelActiveJob()
+                                onBackToApps()
+                            }
+                        }
+                        Button("Keep Signing", role: .cancel) {}
+                    } message: {
+                        Text("Your original app will stay untouched in Library.")
+                    }
             }
         }
         .backgroundPreferenceValue(SigningMotionAnchors.self) { anchors in
