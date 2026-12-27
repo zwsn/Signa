@@ -12,7 +12,11 @@ struct SigningProgressView: View {
 
     @Environment(SignaAppViewModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isVisible = false
+    @State private var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var confirmCancel = false
+    @State private var cancellingJobID: UUID?
     @State private var seenPhaseKeys: Set<String> = []
     @State private var phaseTickCounter = 0
     @State private var pulsingPhase: SigningPhase?
@@ -85,7 +89,7 @@ struct SigningProgressView: View {
             let key = "\(job.jobID.uuidString)::\(newPhase.rawValue)"
             guard seenPhaseKeys.insert(key).inserted else { return }
             phaseTickCounter += 1
-            if !reduceMotion {
+            if !reduceMotion && !isLowPowerMode {
                 withAnimation(SignaTheme.Motion.stepPulse(reduceMotion: false)) {
                     pulsingPhase = newPhase
                 }
@@ -121,6 +125,8 @@ struct SigningProgressView: View {
         }
         .confirmationDialog("Cancel signing?", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("Cancel Signing", role: .destructive) {
+                // The dialog closes before the engine has necessarily stopped.
+                cancellingJobID = job?.jobID
                 Task {
                     await model.cancelActiveJob()
                     onBackToApps()
@@ -130,7 +136,19 @@ struct SigningProgressView: View {
         } message: {
             Text("Your original app will stay untouched in Library.")
         }
+        .onAppear {
+            isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+            isVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+            .receive(on: RunLoop.main)) { _ in
+            isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled }
+        }
         .onDisappear {
+            isVisible = false
             if !advancingToInstall && !model.isSigningInProgress {
                 model.dismissActiveSigningJob()
             }
@@ -140,21 +158,16 @@ struct SigningProgressView: View {
     private func workingContent(job: SigningJobSnapshot, completed: Bool) -> some View {
         let summary = VerificationSummary(report: job.verificationReport)
         let displayProgress = completed ? 1.0 : job.progressValue
+        let motion = SigningMotionGate(
+            phase: job.phase, completed: completed, isFailed: isFailed,
+            confirmCancel: confirmCancel || cancellingJobID == job.jobID,
+            sceneActive: scenePhase == .active, isVisible: isVisible,
+            reduceMotion: reduceMotion, isLowPowerMode: isLowPowerMode
+        )
         return VStack(spacing: 26) {
             Spacer(minLength: 10)
 
             ZStack {
-                Circle()
-                    .stroke(SignaTheme.tint, lineWidth: 14)
-                Circle()
-                    .trim(from: 0, to: max(0.05, displayProgress))
-                    .stroke(
-                        SignaTheme.ink,
-                        style: StrokeStyle(lineWidth: 14, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: displayProgress)
-
                 VStack(spacing: 6) {
                     if !completed && job.phase == .verify {
                         Text("\(summary.passedRows) / 4")
@@ -175,9 +188,15 @@ struct SigningProgressView: View {
                     }
                 }
             }
-            .frame(width: 224, height: 224)
+            .frame(width: SigningProgressMotion.diameter, height: SigningProgressMotion.diameter)
+            .environment(\.layoutDirection, .leftToRight)
+            .accessibilityElement(children: .combine)
+            .anchorPreference(key: SigningMotionAnchors.self, value: .center) { .init(meter: $0) }
 
-            fivePhaseRail(activePhase: job.phase, completed: completed)
+            SigningPhaseRail(
+                activePhase: job.phase, completed: completed,
+                pulsingPhase: motion.allowsInterpolation ? pulsingPhase : nil
+            )
 
             VStack(spacing: 4) {
                 Text(job.appName)
@@ -198,41 +217,11 @@ struct SigningProgressView: View {
                     ))
             }
         }
+        .backgroundPreferenceValue(SigningMotionAnchors.self) { anchors in
+            SigningProgressMotion(anchors: anchors, jobID: job.jobID, progress: displayProgress, gate: motion)
+        }
         .padding(.horizontal, SignaTheme.outerPadding)
         .padding(.bottom, 28)
-    }
-
-    private func fivePhaseRail(activePhase: SigningPhase, completed: Bool) -> some View {
-        let phases: [SigningPhase] = [.unpack, .prepare, .sign, .verify, .package]
-        return HStack(spacing: 0) {
-            ForEach(phases, id: \.self) { phase in
-                let isDone = completed || phase.rawValue < activePhase.rawValue
-                let isCurrent = !completed && phase == activePhase
-                let isPulsing = pulsingPhase == phase
-                VStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .fill(isDone ? SignaTheme.pass : (isCurrent ? SignaTheme.ink : SignaTheme.tint))
-                            .frame(width: 28, height: 28)
-                            .scaleEffect(isPulsing ? 1.12 : 1.0)
-                        if isDone {
-                            SignaGlyph(name: "check", size: 13)
-                                .foregroundStyle(Color.white)
-                        } else {
-                            Text(verbatim: "\(phase.rawValue)")
-                                .font(.caption.bold())
-                                .foregroundStyle(isCurrent ? SignaTheme.onInk : SignaTheme.quiet)
-                        }
-                    }
-                    Text(phase.shortLabel)
-                        .font(.caption2.weight(isCurrent ? .bold : .medium))
-                        .foregroundStyle(isCurrent ? SignaTheme.primary : SignaTheme.quiet)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .padding(.horizontal, 4)
     }
 
     private var failureNavigationTitle: LocalizedStringKey {
@@ -409,18 +398,6 @@ private extension SigningPhase {
         case .sign: "Signing"
         case .verify: "Verifying"
         case .package: "Packaging"
-        case .install: "Install"
-        }
-    }
-
-    var shortLabel: LocalizedStringKey {
-        switch self {
-        case .download: "Download"
-        case .unpack: "Unpack"
-        case .prepare: "Prepare"
-        case .sign: "Sign"
-        case .verify: "Verify"
-        case .package: "Package"
         case .install: "Install"
         }
     }

@@ -161,6 +161,7 @@ targets:
       - path: SignaApp/App/SignaImageCache.swift
       - path: SignaApp/App/SignaLiveActivityController.swift
       - path: SignaApp/UI/Signing/SigningDraft.swift
+      - path: SignaApp/UI/Signing/SigningMotionMath.swift
       - path: SignaApp/UI/Signing/VerificationSummary.swift
       - path: SignaApp/UI/Settings/InstallEndpoint.swift
       - path: SignaApp/UI/Certificates/CertificatePresentation.swift
