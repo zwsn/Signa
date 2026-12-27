@@ -4,6 +4,44 @@ import XCTest
 
 extension SignaAppTests {
     @MainActor
+    func testInstallManifestOnlyAdvertisesSessionScopedPNG() async throws {
+        let url = try temporaryDirectory().appendingPathComponent("signed.ipa")
+        try Data([1, 2, 3]).write(to: url)
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.customManifestWorkerURLString = "https://worker.example"
+        defer { model.stopLocalServer() }
+        let checks: [VerificationCheckKind] = [
+            .embeddedProfile, .teamAndCertificate, .codeSignature, .profileValidity,
+            .bundleIdentifierMatch, .extensionsIntegrity
+        ]
+        var item = ImportedAppItem(
+            displayName: "Demo", bundleIdentifier: "demo.app", version: "1", fileSizeBytes: 3,
+            ipaURL: url, isSigned: true, signedDate: Date(),
+            lastVerificationReport: VerificationReport(checks: checks.map { VerificationCheck(kind: $0, outcome: .passed(detail: "test")) })
+        )
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        for icon: Data? in [png, Data(), Data([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), nil] {
+            item.iconPNGData = icon
+            let install = try await model.prepareLocalOTAInstall(for: item)
+            let outer = try XCTUnwrap(URLComponents(url: install, resolvingAgainstBaseURL: false)?.queryItems)
+            let manifest = try XCTUnwrap(outer.first { $0.name == "url" }?.value)
+            let items = try XCTUnwrap(URLComponents(string: manifest)?.queryItems)
+            let package = try XCTUnwrap(items.first { $0.name == "url" }?.value)
+            let iconURL = items.first { $0.name == "iconUrl" }?.value
+            let token = try XCTUnwrap(model.otaSessionToken).uuidString.lowercased()
+            let port = try XCTUnwrap(model.loopbackServer?.boundPort)
+            let base = "http://127.0.0.1:\(port)/\(token)"
+            XCTAssertEqual(package, base + "/app.ipa")
+            XCTAssertEqual(iconURL, icon == png ? base + "/icon.png" : nil)
+            let endpoint = try XCTUnwrap(URL(string: base + "/icon.png"))
+            let (body, response) = try await URLSession.shared.data(from: endpoint)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, icon == png ? 200 : 404)
+            if icon == png { XCTAssertEqual(body, png) }
+            XCTAssertEqual(model.activeSigningJob?.bytesTransferred, 0)
+        }
+    }
+
+    @MainActor
     func testSignedInstallRejectsChangedSizeAndNewerModificationDate() async throws {
         let root = try temporaryDirectory()
         let url = root.appendingPathComponent("signed.ipa")

@@ -315,7 +315,8 @@ public final class SignaAppViewModel {
         title: String,
         loopbackHost: LoopbackHost = .ipv4,
         expectedFileSize: Int64? = nil,
-        signedAt: Date? = nil
+        signedAt: Date? = nil,
+        iconPNGData: Data? = nil
     ) async throws -> URL {
         let trimmedWorker = effectiveManifestWorkerURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let workerURL = URL(string: trimmedWorker), workerURL.host != nil else {
@@ -330,7 +331,11 @@ public final class SignaAppViewModel {
         stopLocalServer()
         otaRequestLogs.removeAll()
         let sessionToken = UUID()
-        let routePath = "/\(sessionToken.uuidString.lowercased())/app.ipa"
+        let sessionPath = "/\(sessionToken.uuidString.lowercased())"
+        let routePath = "\(sessionPath)/app.ipa"
+        let iconRoutePath = iconPNGData.flatMap {
+            LoopbackHTTPServer.hasPNGSignature($0) ? "\(sessionPath)/icon.png" : nil
+        }
         otaSessionToken = sessionToken
         let server = LoopbackHTTPServer()
         loopbackServer = server
@@ -341,6 +346,8 @@ public final class SignaAppViewModel {
                 routePath: routePath,
                 expectedFileSize: expectedFileSize,
                 modifiedNoLaterThan: signedAt,
+                iconData: iconPNGData,
+                iconRoutePath: iconRoutePath,
                 onLog: { [weak self] entry in
                     Task { @MainActor [weak self] in
                         guard let self, self.otaSessionToken == sessionToken else { return }
@@ -364,6 +371,9 @@ public final class SignaAppViewModel {
             )
 
             guard otaSessionToken == sessionToken, !Task.isCancelled else { throw CancellationError() }
+            let iconURL = try iconRoutePath.map {
+                try OTAManifestURLBuilder.buildLoopbackPackageURL(host: loopbackHost, port: port, packagePath: $0)
+            }
             let manifestURL = try OTAManifestURLBuilder.buildManifestURL(
                 OTAManifestRequest(
                     workerBaseURL: workerURL,
@@ -372,7 +382,8 @@ public final class SignaAppViewModel {
                     packagePath: routePath,
                     bundleId: bundleIdentifier,
                     version: version,
-                    title: title
+                    title: title,
+                    iconURL: iconURL
                 )
             )
             let itmsURL = try OTAManifestURLBuilder.buildITMSServicesURL(manifestURL: manifestURL)

@@ -15,8 +15,8 @@ public enum LoopbackServerError: LocalizedError {
             "The package no longer matches its recorded metadata."
         case .listenerFailed(let message):
             "Local HTTP server failed: \(message)"
-        case .invalidRoutePath(let path):
-            "Route path '\(path)' must start with '/'."
+        case .invalidRoutePath:
+            "Package and icon routes must use distinct absolute paths."
         }
     }
 }
@@ -83,6 +83,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     private(set) var fileURL: URL?
     private(set) var fileSize: Int64 = 0
     private(set) var routePath: String = "/app.ipa"
+    private(set) var icon: (path: String, data: Data)?
     private var onLog: (@Sendable (RequestLogEntry) -> Void)?
     private(set) var onProgress: (@Sendable (_ bytesTransferred: Int64, _ totalBytes: Int64) -> Void)?
     var deliveredRanges = DeliveredRanges()
@@ -106,16 +107,29 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         stop()
     }
 
+    /// This checks the PNG signature only, without decoding untrusted image data.
+    public static func hasPNGSignature(_ data: Data) -> Bool {
+        data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    }
+
     public func start(
         servingFileAt fileURL: URL,
         routePath: String = "/app.ipa",
         expectedFileSize: Int64? = nil,
         modifiedNoLaterThan: Date? = nil,
+        iconData: Data? = nil,
+        iconRoutePath: String? = nil,
         onLog: (@Sendable (RequestLogEntry) -> Void)? = nil,
         onProgress: (@Sendable (_ bytesTransferred: Int64, _ totalBytes: Int64) -> Void)? = nil
     ) async throws -> UInt16 {
         guard routePath.hasPrefix("/") else {
             throw LoopbackServerError.invalidRoutePath(routePath)
+        }
+        if let iconRoutePath {
+            guard iconRoutePath.hasPrefix("/"), iconRoutePath != routePath,
+                  !iconRoutePath.contains("?"), !iconRoutePath.contains("#") else {
+                throw LoopbackServerError.invalidRoutePath(iconRoutePath)
+            }
         }
         let attrs: [FileAttributeKey: Any]
         do {
@@ -160,6 +174,9 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
                     self.fileURL = fileURL
                     self.fileSize = size
                     self.routePath = routePath
+                    if let iconRoutePath, let iconData, Self.hasPNGSignature(iconData) {
+                        self.icon = (iconRoutePath, iconData)
+                    }
                     self.onLog = onLog
                     self.onProgress = onProgress
                     self.listener = listener
@@ -218,6 +235,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         listener = nil
         readyPort = nil
         fileURL = nil
+        icon = nil
         onLog = nil
         onProgress = nil
         pending?.resume(throwing: error)

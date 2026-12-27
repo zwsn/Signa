@@ -144,6 +144,62 @@ final class LoopbackHTTPBoundaryTests: XCTestCase {
         XCTAssertEqual(try request(port, range: "bytes=0-\(large)x").status, 416)
     }
 
+    private final class Progress: @unchecked Sendable {
+        private let lock = NSLock()
+        private var events: [(bytes: Int64, total: Int64)] = []
+        func record(_ bytes: Int64, _ total: Int64) { lock.withLock { events.append((bytes, total)) } }
+        var snapshot: [(bytes: Int64, total: Int64)] { lock.withLock { events } }
+    }
+
+    func testIconGETAndHEADNeverContributeToIPAProgress() async throws {
+        try sample.write(to: file)
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let progress = Progress()
+        let path = "/session/icon.png"
+        let port = try await server.start(
+            servingFileAt: file, iconData: png, iconRoutePath: path, onProgress: { progress.record($0, $1) }
+        )
+        for method in ["GET", "HEAD"] {
+            let icon = try request(port, method: method, path: path, range: "bytes=0-2")
+            XCTAssertEqual(icon.status, 200)
+            XCTAssertEqual(icon.fields["content-type"], "image/png")
+            XCTAssertEqual(icon.fields["content-length"], "\(png.count)")
+            XCTAssertEqual(icon.fields["cache-control"], "no-store")
+            XCTAssertEqual(icon.fields["x-content-type-options"], "nosniff")
+            XCTAssertEqual(icon.fields["connection"], "close")
+            XCTAssertEqual(icon.body, method == "GET" ? png : Data())
+        }
+        XCTAssertEqual(try request(port, path: "/icon.png").status, 404)
+        XCTAssertEqual(try request(port, method: "POST", path: path).status, 405)
+        XCTAssertTrue(progress.snapshot.isEmpty)
+        XCTAssertEqual(try request(port, range: "bytes=60-63").body, sample.suffix(4))
+        XCTAssertEqual(progress.snapshot.last?.bytes, 4)
+        XCTAssertEqual(try request(port, path: path).body, png)
+        XCTAssertEqual(progress.snapshot.last?.bytes, 4)
+        XCTAssertEqual(try request(port).body, sample)
+        XCTAssertEqual(progress.snapshot.last?.bytes, Int64(sample.count))
+        server.stop()
+        let next = try await server.start(servingFileAt: file)
+        XCTAssertEqual(try request(next, path: path).status, 404)
+    }
+
+    func testInvalidOrConflictingIconRoutesAndNonPNGData() async throws {
+        try sample.write(to: file)
+        for route in ["icon.png", "/app.ipa", "/app.ipa?icon", "/icon.png#fragment"] {
+            do {
+                _ = try await server.start(servingFileAt: file, iconRoutePath: route)
+                XCTFail("Accepted invalid icon route")
+            } catch LoopbackServerError.invalidRoutePath(let rejected) {
+                XCTAssertEqual(rejected, route)
+            }
+        }
+        for bytes: Data? in [nil, Data(), Data([0x89, 0x50]), sample] {
+            let port = try await server.start(servingFileAt: file, iconData: bytes, iconRoutePath: "/icon.png")
+            XCTAssertEqual(try request(port, path: "/icon.png").status, 404)
+            XCTAssertEqual(try request(port).body, sample)
+        }
+    }
+
     func testHEADReturnsGETHeadersWithoutBodyOnTheWireIncluding404() async throws {
         try sample.write(to: file)
         let port = try await server.start(servingFileAt: file)
@@ -258,13 +314,6 @@ final class LoopbackHTTPBoundaryTests: XCTestCase {
     }
 
     func testConcurrentRangesMergeSelfUpdateProgressAndCompleteOnlyAfterTheGapCloses() async throws {
-        final class Progress: @unchecked Sendable {
-            private let lock = NSLock()
-            private var events: [(bytes: Int64, total: Int64)] = []
-            func record(_ bytes: Int64, _ total: Int64) { lock.withLock { events.append((bytes, total)) } }
-            var snapshot: [(bytes: Int64, total: Int64)] { lock.withLock { events } }
-        }
-
         // Several requests cross the 256 KiB streaming boundary. Each block has
         // different contents so a shared cursor or seek error cannot go unnoticed.
         let unit = 64 * 1024

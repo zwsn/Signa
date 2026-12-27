@@ -75,7 +75,8 @@ extension SignaAppViewModel {
             title: app.displayName,
             loopbackHost: loopbackHost,
             expectedFileSize: app.fileSizeBytes,
-            signedAt: app.signedDate
+            signedAt: app.signedDate,
+            iconPNGData: app.iconPNGData
         )
         guard lastOTAInstallURL == itmsURL else { throw CancellationError() }
         if activeSigningJob?.signedIPAURL == app.ipaURL {

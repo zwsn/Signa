@@ -123,6 +123,23 @@ public enum OTAManifestURLBuilder {
         return url
     }
 
+    private static func isAllowedIconURL(_ url: URL) -> Bool {
+        guard url.absoluteString.utf16.count <= 1024, url.user == nil, url.password == nil,
+              let host = url.host, !host.isEmpty else { return false }
+        if url.scheme?.lowercased() == "https" { return true }
+
+        // Compare the encoded authority, not a decoded alias. Foundation escapes
+        // embedded controls when constructing a URL, so check their escaped form too.
+        guard url.scheme?.lowercased() == "http",
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              let literal = parts.percentEncodedHost?.lowercased(), LoopbackHost(rawValue: literal) != nil,
+              let port = parts.port, (1024...65535).contains(port),
+              parts.percentEncodedPath.hasPrefix("/"), parts.fragment == nil else { return false }
+        return url.absoluteString.range(
+            of: #"[\x00-\x1f\x7f]|%(?:[01][0-9a-f]|7f)"#, options: [.regularExpression, .caseInsensitive]
+        ) == nil
+    }
+
     public static func buildManifestURL(_ request: OTAManifestRequest) throws -> URL {
         guard let scheme = request.workerBaseURL.scheme?.lowercased(), scheme == "https" else {
             throw OTAManifestError.insecureWorkerURL
@@ -176,8 +193,7 @@ public enum OTAManifestURLBuilder {
         var query = "url=\(try encode(packageURL.absoluteString))&bundleId=\(trimmedBundleId)"
         query += "&version=\(try encode(effectiveVersion))&title=\(try encode(trimmedTitle))"
         if let icon = request.iconURL {
-            guard icon.scheme?.lowercased() == "https", let host = icon.host, !host.isEmpty,
-                  icon.user == nil, icon.password == nil, icon.absoluteString.utf16.count <= 1024 else {
+            guard isAllowedIconURL(icon) else {
                 throw OTAManifestError.invalidMetadata("iconUrl")
             }
             query += "&iconUrl=\(try encode(icon.absoluteString))"

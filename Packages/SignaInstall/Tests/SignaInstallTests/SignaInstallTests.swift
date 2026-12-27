@@ -83,6 +83,37 @@ final class SignaInstallTests: XCTestCase {
         }
     }
 
+    func testManifestAllowsOnlyHTTPSOrExplicitLoopbackIcons() throws {
+        var request = OTAManifestRequest(
+            workerBaseURL: try XCTUnwrap(URL(string: "https://worker.example")), loopbackHost: .ipv4,
+            port: 8787, bundleId: "app.signa.icon", title: "Demo"
+        )
+        let limit = "http://localhost:8787/".padding(toLength: 1024, withPad: "a", startingAt: 0)
+        for raw in [
+            "https://images.example/icon.png", "http://127.0.0.1:1024/session/icon.png?x=1&y=2",
+            "http://localhost:8787/session/icon.png", "http://[::1]:65535/session/icon.png", limit,
+        ] {
+            request.iconURL = try XCTUnwrap(URL(string: raw))
+            let manifest = try OTAManifestURLBuilder.buildManifestURL(request)
+            let items = try XCTUnwrap(URLComponents(url: manifest, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(items.first { $0.name == "iconUrl" }?.value, raw)
+        }
+        for raw in [
+            "http://127.0.0.2:8787/icon.png", "http://127.1:8787/icon.png",
+            "http://localhost.example:8787/icon.png", "http://[::2]:8787/icon.png",
+            "http://localhost/icon.png", "http://localhost:1023/icon.png", "http://localhost:65536/icon.png",
+            "http://u:p@localhost:8787/icon.png", "http://@localhost:8787/icon.png",
+            "http://localhost:8787", "http://localhost:8787/icon.png#frag", "http://localhost:8787/icon.png#",
+            "http://localhost:8787/i%0Acon.png", "http://localhost:8787/i%0Dcon.png",
+            "ftp://localhost:8787/icon.png", limit + "a",
+        ] {
+            request.iconURL = try XCTUnwrap(URL(string: raw))
+            XCTAssertThrowsError(try OTAManifestURLBuilder.buildManifestURL(request), raw) {
+                XCTAssertEqual($0 as? OTAManifestError, .invalidMetadata("iconUrl"))
+            }
+        }
+    }
+
     func testITMSServicesURLEncodesReservedCharacters() throws {
         let base = try XCTUnwrap(URL(string: "https://example.workers.dev"))
         let manifestURL = try OTAManifestURLBuilder.buildManifestURL(

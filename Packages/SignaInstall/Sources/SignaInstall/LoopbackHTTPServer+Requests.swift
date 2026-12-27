@@ -119,6 +119,20 @@ extension LoopbackHTTPServer {
             return
         }
 
+        // Icons are independent responses, never part of IPA range accounting.
+        if let icon, pathOnly == icon.path {
+            sendSimpleResponse(
+                connection: connection, statusCode: 200, reason: "OK",
+                body: icon.data, method: method, contentType: "image/png"
+            )
+            emitLog(RequestLogEntry(
+                remoteAddress: remoteAddress, method: method, path: rawTarget, userAgent: userAgent,
+                rangeHeader: rangeHeader, statusCode: 200, bytesSent: method == "HEAD" ? 0 : Int64(icon.data.count),
+                note: "App icon"
+            ))
+            return
+        }
+
         guard pathOnly == routePath else {
             sendSimpleResponse(
                 connection: connection,
@@ -294,10 +308,12 @@ extension LoopbackHTTPServer {
         statusCode: Int,
         reason: String,
         body: Data,
-        method: String
+        method: String,
+        contentType: String = "text/plain; charset=utf-8"
     ) {
         let header = "HTTP/1.1 \(statusCode) \(reason)\r\n"
-            + "Content-Type: text/plain; charset=utf-8\r\n"
+            + "Content-Type: \(contentType)\r\n"
+            + "X-Content-Type-Options: nosniff\r\n"
             + "Content-Length: \(body.count)\r\n"
             + "Cache-Control: no-store\r\n"
             + "Connection: close\r\n\r\n"
