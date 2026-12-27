@@ -24,13 +24,22 @@ int signa_zsign_sign_folder_cancellable(
     const SignaZSignOptions *options, SignaZSignCancelCallback cancel, void *context,
     char *err_buf, size_t err_buf_len
 ) {
+    return signa_zsign_sign_folder_with_callbacks(
+        options, cancel, context, nullptr, nullptr, err_buf, err_buf_len
+    );
+}
+
+int signa_zsign_sign_folder_with_callbacks(
+    const SignaZSignOptions *options, SignaZSignCancelCallback cancel, void *cancel_context,
+    SignaZSignProgressCallback progress, void *progress_context, char *err_buf, size_t err_buf_len
+) {
     if (!options || !options->app_folder_path || !options->p12_path || !options->mobileprovision_path) {
         write_err(err_buf, err_buf_len, "Missing required signing paths.");
         return -1;
     }
 
     try {
-        ZBundle bundle(cancel, context);
+        ZBundle bundle(cancel, cancel_context, progress, progress_context);
         if (bundle.CheckCancelled()) return SIGNA_ZSIGN_CANCELLED;
         ZLog::SetLogLever(ZLog::E_ERROR);
 

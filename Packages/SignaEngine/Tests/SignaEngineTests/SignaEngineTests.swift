@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import SignaCore
 import XCTest
 @testable import SignaEngine
@@ -127,15 +128,31 @@ final class SignaEngineTests: XCTestCase {
             compressionMode: .fastLocalOTA
         )
 
-        final class PhaseCollector: @unchecked Sendable {
-            private let lock = NSLock()
-            var phases: [SigningPhase] = []
-            func append(_ phase: SigningPhase) {
-                lock.lock()
-                phases.append(phase)
-                lock.unlock()
+        func assertSigningProgress(_ events: [SigningJobSnapshot], nested: Bool) throws {
+            let verify = try XCTUnwrap(events.firstIndex { $0.phase == .verify })
+            XCTAssertEqual(events[verify].fractionCompleted, 0.74)
+            XCTAssertFalse(events[verify...].contains { $0.phase == .sign })
+            let steps = events[..<verify].filter { $0.phase == .sign }
+            XCTAssertTrue(steps.allSatisfy { $0.canCancel && $0.jobID == events[verify].jobID })
+            let values = steps.map(\.fractionCompleted)
+            XCTAssertEqual(values.first, 0.48)
+            XCTAssertEqual(values.last, 0.73)
+            XCTAssertTrue(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
+            let fractions = values.map { ($0 - 0.48) / 0.25 }
+            XCTAssertEqual(try XCTUnwrap(fractions.dropFirst().first), 0.05, accuracy: 1e-9)
+            let resourcesEnd = nested ? 0.90 : 0.85
+            XCTAssertEqual(try XCTUnwrap(fractions.dropLast().last), resourcesEnd, accuracy: 1e-9)
+            // The stripped fixture hashes Info.plist and the profile; the retained
+            // fixture signs the widget binary and bundle before hashing main resources.
+            if nested {
+                XCTAssertTrue(fractions.contains { abs($0 - 0.30) < 1e-9 })
+                XCTAssertTrue(fractions.contains { abs($0 - 0.55) < 1e-9 })
+                XCTAssertTrue(fractions.contains { $0 > 0.56 && $0 < 0.89 })
+            } else {
+                XCTAssertTrue(fractions.contains { abs($0 - 0.45) < 1e-9 })
             }
         }
+
         // Hold the actor inside synchronous work. cancel(jobID:) must not queue behind it.
         let cancelledID = UUID()
         let entered = expectation(description: "entered signing actor")
@@ -161,19 +178,19 @@ final class SignaEngineTests: XCTestCase {
         }
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: signedDir.path).isEmpty)
 
-        let collector = PhaseCollector()
+        let collector = OSAllocatedUnfairLock(initialState: [SigningJobSnapshot]())
         let result = try await engine.sign(req) { snap in
-            collector.append(snap.phase)
+            collector.withLock { $0.append(snap) }
         }
 
         XCTAssertEqual(result.verificationReport?.isVerified, true)
         XCTAssertEqual(result.verificationReport?.passedCount, 7)
         let signedIPAURL = try XCTUnwrap(result.signedIPAURL)
         XCTAssertTrue(fm.fileExists(atPath: signedIPAURL.path))
-        XCTAssertTrue(collector.phases.contains(.unpack))
-        XCTAssertTrue(collector.phases.contains(.sign))
-        XCTAssertTrue(collector.phases.contains(.verify))
-        XCTAssertTrue(collector.phases.contains(.package))
+        let events = collector.withLock { $0 }
+        XCTAssertTrue(events.contains { $0.phase == .unpack })
+        XCTAssertTrue(events.contains { $0.phase == .package })
+        try assertSigningProgress(events, nested: false)
         try await assertCancellationLeavesNoWorkOrNewOutput(engine: engine, request: req, signed: signedDir)
 
         // 5. Re-inspect final signed IPA via SignaCore.IPAInspector
@@ -200,7 +217,11 @@ final class SignaEngineTests: XCTestCase {
             extensionPolicy: .keepAll,
             compressionMode: .fastLocalOTA
         )
-        let keepResult = try await engine.sign(keepReq) { _ in }
+        let keepCollector = OSAllocatedUnfairLock(initialState: [SigningJobSnapshot]())
+        let keepResult = try await engine.sign(keepReq) { snap in
+            keepCollector.withLock { $0.append(snap) }
+        }
+        try assertSigningProgress(keepCollector.withLock { $0 }, nested: true)
         XCTAssertEqual(keepResult.verificationReport?.isVerified, true)
         XCTAssertEqual(keepResult.verificationReport?.passedCount, 7)
         let keepURL = try XCTUnwrap(keepResult.signedIPAURL)

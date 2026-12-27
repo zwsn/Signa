@@ -43,6 +43,14 @@ int signa_zsign_sign_folder_cancellable(
     char *err_buf, size_t err_buf_len
 );
 
+/// Both callbacks are synchronous on the calling thread. Their contexts are
+/// borrowed only for this call. Progress runs from 0 to 1 on successful signing.
+typedef void (*SignaZSignProgressCallback)(double fraction, void *context);
+int signa_zsign_sign_folder_with_callbacks(
+    const SignaZSignOptions *options, SignaZSignCancelCallback cancel, void *cancel_context,
+    SignaZSignProgressCallback progress, void *progress_context, char *err_buf, size_t err_buf_len
+);
+
 /// Returns embedded Apple WWDR intermediate PEM string for generation 1..8, or NULL.
 const char *signa_zsign_wwdr_pem_for_generation(int generation);
 

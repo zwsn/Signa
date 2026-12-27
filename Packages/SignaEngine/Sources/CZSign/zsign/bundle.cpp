@@ -4,8 +4,8 @@
 #include "sys/stat.h"
 #include "sys/types.h"
 
-ZBundle::ZBundle(CancelCallback cancel, void* context)
-	: m_cancel(cancel), m_cancelContext(context)
+ZBundle::ZBundle(CancelCallback cancel, void* context, ProgressCallback progress, void* progressContext)
+	: m_cancel(cancel), m_cancelContext(context), m_progress(progress), m_progressContext(progressContext)
 {
 	m_pSignAssets = NULL;
 	m_pSignAsset = NULL;
@@ -25,6 +25,50 @@ bool ZBundle::CheckCancelled()
 		m_cancelled = true;
 	}
 	return m_cancelled;
+}
+
+bool ZBundle::ReportProgress(double fraction)
+{
+	if (m_cancelled) return false;
+	if (!m_progress || fraction <= m_lastProgress ||
+		(fraction < 1.0 && fraction - m_lastProgress < 0.01)) return true;
+	if (CheckCancelled()) return false;
+	m_lastProgress = fraction;
+	m_progress(fraction, m_progressContext);
+	// A callback may itself cancel this job. Stop before the next primitive.
+	return !CheckCancelled();
+}
+
+bool ZBundle::ReportWork(size_t done, size_t total, double start, double end)
+{
+	if (done >= total) return ReportProgress(end);
+	double fraction = start + (end - start) * (double(done) / total);
+	// Leave room for the stage boundary without violating the throttle.
+	return end - fraction < 0.01 || ReportProgress(fraction);
+}
+
+bool ZBundle::FinishNested()
+{
+	if (!m_progress || !m_totalNested) return true;
+	return ReportWork(++m_completedNested, m_totalNested, 0.05, 0.55);
+}
+
+static size_t CountNested(const jvalue& node)
+{
+	// Discovery includes the main executable in the file pass. Its final
+	// bundle signature has its own budget; it is not a nested binary.
+	const jvalue& files = node["files"];
+	const jvalue& folders = node["folders"];
+	size_t total = folders.size();
+	const bool root = node["path"] == "/";
+	const string executable = node["bundle_executable"];
+	for (size_t i = 0; i < files.size(); ++i) {
+		if (!root || files[i] != executable) ++total;
+	}
+	for (size_t i = 0; i < folders.size(); ++i) {
+		total += CountNested(folders[i]);
+	}
+	return total;
 }
 
 bool ZBundle::StopWalking()
@@ -203,6 +247,8 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 	jvCodeRes["files"] = jvalue(jvalue::E_OBJECT);
 	jvCodeRes["files2"] = jvalue(jvalue::E_OBJECT);
 
+	const bool trackResources = m_progress && strFolder == m_strAppFolder;
+	size_t hashed = 0;
 	for (string strKey : setFiles) {
 		if (CheckCancelled()) return false;
 		if (m_bRemoveProvision && strKey == "embedded.mobileprovision") {
@@ -217,6 +263,10 @@ bool ZBundle::GenerateCodeResources(const string& strFolder, jvalue& jvCodeRes)
 		string strSHA256Base64;
 		if (!ZSHA::SHABase64File(strFile.c_str(), strSHA1Base64, strSHA256Base64)) {
 			ZLog::ErrorV(">>> Can't get file SHASum! %s\n", strFile.c_str());
+			return false;
+		}
+
+		if (trackResources && !ReportWork(++hashed, setFiles.size(), m_totalNested ? 0.55 : 0.05, ResourceEnd())) {
 			return false;
 		}
 
@@ -336,6 +386,7 @@ static bool IsAppExtensionPath(const string& strPath)
 bool ZBundle::SignNode(jvalue& jvNode)
 {
 	if (CheckCancelled()) return false;
+	const bool root = jvNode["path"] == "/";
 	if (jvNode.has("files")) {
 		for (size_t i = 0; i < jvNode["files"].size(); i++) {
 			if (CheckCancelled()) return false;
@@ -346,6 +397,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 				if (!macho.Sign(m_pSignAsset, m_bForceSign, "", "", "", "")) {
 					return false;
 				}
+				if ((!root || strFile != jvNode["bundle_executable"]) && !FinishNested()) return false;
 			} else {
 				ZLog::WarnV(">>> Warning: Skipping non-Mach-O file: \t%s\n", strFile.c_str());
 			}
@@ -354,7 +406,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	
 	if (jvNode.has("folders")) {
 		for (size_t i = 0; i < jvNode["folders"].size(); i++) {
-			if (!SignNode(jvNode["folders"][i])) {
+			if (!SignNode(jvNode["folders"][i]) || !FinishNested()) {
 				return false;
 			}
 		}
@@ -514,6 +566,8 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	}
 
 	if (CheckCancelled()) return false;
+	// Cached or empty resource sets can bypass the hashing loop.
+	if (root && !ReportProgress(ResourceEnd())) return false;
 	if (!macho.Sign(m_pSignAsset, bForceSign, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResData)) {
 		return false;
 	}
@@ -838,6 +892,11 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 							bool bEnableCache,
 							bool bRemoveProvision)
 {
+	m_lastProgress = -1.0;
+	m_completedNested = 0;
+	m_totalNested = 0;
+	if (!ReportProgress(0.0)) return false;
+
 	m_bForceSign = bForce;
 	m_pSignAsset = pSignAsset;
 	m_bWeakInject = bWeakInject;
@@ -916,10 +975,13 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 		if (!GetObjectsToSign(m_strAppFolder, jvRoot)) {
 			return false;
 		}
-		GetNodeChangedFiles(jvRoot);
 	} else {
 		jvRoot.read_from_file("./.zsign_cache/%s.json", strCacheName.c_str());
 	}
+
+	if (m_progress) m_totalNested = CountNested(jvRoot);
+	if (!ReportProgress(0.05)) return false;
+	if (m_bForceSign) GetNodeChangedFiles(jvRoot);
 
 	string strAppName = jvRoot["name"];
 
@@ -941,7 +1003,7 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 			ZFile::CreateFolder("./.zsign_cache");
 			jvRoot.style_write_to_file("./.zsign_cache/%s.json", strCacheName.c_str());
 		}
-		return true;
+		return ReportProgress(1.0);
 	}
 
 	return false;

@@ -86,7 +86,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         try fm.createDirectory(at: secretsDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: signedOutputDirectory, withIntermediateDirectories: true)
 
-        func snapshot(
+        @Sendable func snapshot(
             phase: SigningPhase,
             fraction: Double,
             canCancel: Bool = true,
@@ -227,7 +227,11 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             forceSign: true
         )
         do {
-            try ZSignBridge.signFolder(invocation, checkCancellation: ensureNotCancelled)
+            try ZSignBridge.signFolder(invocation, checkCancellation: ensureNotCancelled) { fraction in
+                // The phase-entry snapshot already reported zero before credential loading.
+                guard fraction > 0 else { return }
+                onProgress(snapshot(phase: .sign, fraction: 0.48 + 0.25 * fraction))
+            }
         } catch SigningEngineError.cancelled {
             throw SigningEngineError.cancelled
         } catch {

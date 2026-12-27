@@ -10,7 +10,9 @@ class ZBundle
 {
 public:
 	using CancelCallback = int (*)(void*);
-	explicit ZBundle(CancelCallback cancel = nullptr, void* context = nullptr);
+	using ProgressCallback = void (*)(double, void*);
+	explicit ZBundle(CancelCallback cancel = nullptr, void* context = nullptr,
+					 ProgressCallback progress = nullptr, void* progressContext = nullptr);
 	bool CheckCancelled();
 
 public:
@@ -45,6 +47,16 @@ private:
 	void* m_cancelContext;
 	bool m_cancelled = false;
 	size_t m_walkEntries = 0;
+
+	bool ReportProgress(double fraction);
+	bool ReportWork(size_t done, size_t total, double start, double end);
+	bool FinishNested();
+	double ResourceEnd() const { return m_totalNested ? 0.90 : 0.85; }
+	ProgressCallback m_progress;
+	void* m_progressContext;
+	double m_lastProgress = -1.0;
+	size_t m_totalNested = 0;
+	size_t m_completedNested = 0;
 
 	bool SignNode(jvalue& jvNode);
 	void GetNodeChangedFiles(jvalue& jvNode);

@@ -70,18 +70,42 @@ public enum ZSignBridgeError: LocalizedError, Equatable {
     }
 }
 
+private struct SigningProgress {
+    let handler: @Sendable (Double) -> Void
+}
+
+private func reportSigningProgress(_ fraction: Double, _ context: UnsafeMutableRawPointer?) {
+    context?.assumingMemoryBound(to: SigningProgress.self).pointee.handler(fraction)
+}
+
 public enum ZSignBridge {
-    public static func signFolder(_ invocation: ZSignInvocation) throws {
-        try signFolder(invocation, checkCancellation: nil)
+    public static func signFolder(
+        _ invocation: ZSignInvocation,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) throws {
+        try signFolder(invocation, checkCancellation: nil, onProgress: onProgress)
     }
 
-    static func signFolder(_ invocation: ZSignInvocation, checkCancellation: (() throws -> Void)?) throws {
+    static func signFolder(
+        _ invocation: ZSignInvocation,
+        checkCancellation: (() throws -> Void)?,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) throws {
         var errBuf = [CChar](repeating: 0, count: 1024)
         let rc = try NativeCancellation.run(checkCancellation) { poll, context in
-            invoke(invocation, poll: poll, context: context, errBuf: &errBuf)
+            guard let onProgress else {
+                return invoke(invocation, poll: poll, context: context, errBuf: &errBuf)
+            }
+            // zsign borrows both contexts synchronously and never stores them past this call.
+            var progress = SigningProgress(handler: onProgress)
+            return withUnsafeMutablePointer(to: &progress) { progressContext in
+                invoke(invocation, poll: poll, context: context, progress: reportSigningProgress,
+                       progressContext: progressContext, errBuf: &errBuf)
+            }
         }
         if rc != 0 {
-            let msg = String(cString: errBuf)
+            let bytes = errBuf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            let msg = String(decoding: bytes, as: UTF8.self)
             throw ZSignBridgeError.failed(msg.isEmpty ? "zsign failed with code \(rc)." : msg)
         }
     }
@@ -90,6 +114,8 @@ public enum ZSignBridge {
         _ invocation: ZSignInvocation,
         poll: NativeCancellation.Callback?,
         context: UnsafeMutableRawPointer?,
+        progress: SignaZSignProgressCallback? = nil,
+        progressContext: UnsafeMutableRawPointer? = nil,
         errBuf: inout [CChar]
     ) -> Int32 {
         withOptionalCString(invocation.bundleID) { bundleIdPtr in
@@ -132,8 +158,9 @@ public enum ZSignBridge {
                                                         force_sign: invocation.forceSign,
                                                         min_os_version: minOSPtr
                                                     )
-                                                    return signa_zsign_sign_folder_cancellable(
-                                                        &opts, poll, context, &errBuf, errBuf.count
+                                                    return signa_zsign_sign_folder_with_callbacks(
+                                                        &opts, poll, context, progress, progressContext,
+                                                        &errBuf, errBuf.count
                                                     )
                                                 }
                                             }
