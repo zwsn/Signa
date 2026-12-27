@@ -51,19 +51,6 @@ struct SignaTintedPillButtonStyle: ButtonStyle {
     }
 }
 
-/// Keep alias for any shared caller.
-struct InkPrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        SignaPrimaryCapsuleButtonStyle().makeBody(configuration: configuration)
-    }
-}
-
-struct InkRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        SignaTintedPillButtonStyle().makeBody(configuration: configuration)
-    }
-}
-
 /// Native-first toolbar button for dynamic or animated icons (e.g. rotating refresh / progress).
 /// On iOS 26+, lets `.toolbar` render a single native Liquid Glass circle/capsule without nesting custom glass.
 struct SignaCircularGlassButton<LabelContent: View>: View {
@@ -137,50 +124,6 @@ struct SignaToolbarIconButton: View {
             SignaCircularGlassButton(action: action, accessibilityLabel: accessibilityLabel) {
                 SignaGlyph(name: glyph, size: size, mirrorsInRTL: mirrorsInRTL)
             }
-        }
-    }
-}
-
-/// Native-first glyph label for `Menu` controls placed inside `.toolbar`.
-/// Returns a bare template `Image` on iOS 26+ so UIKit uses the native circular/capsule Liquid Glass chrome.
-struct SignaToolbarMenuIcon: View {
-    let glyph: String
-    var size: CGFloat = 19
-    var mirrorsInRTL: Bool = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        if #available(iOS 26, *) {
-            Image("v2-glyph-\(glyph)")
-                .renderingMode(.template)
-                .flipsForRightToLeftLayoutDirection(mirrorsInRTL)
-        } else {
-            ZStack {
-                legacyCircle
-                SignaGlyph(name: glyph, size: size, mirrorsInRTL: mirrorsInRTL)
-                    .foregroundStyle(SignaTheme.primary)
-            }
-            .frame(width: 40, height: 40)
-            .frame(minWidth: SignaTheme.minimumTarget, minHeight: SignaTheme.minimumTarget)
-            .contentShape(Circle())
-        }
-    }
-
-    @ViewBuilder private var legacyCircle: some View {
-        if reduceTransparency {
-            Circle()
-                .fill(SignaTheme.group)
-                .overlay(Circle().strokeBorder(SignaTheme.secondary.opacity(0.28), lineWidth: 1))
-        } else {
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Circle().strokeBorder(
-                        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
-                        lineWidth: 0.75
-                    )
-                )
         }
     }
 }

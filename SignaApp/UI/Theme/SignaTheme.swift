@@ -25,7 +25,6 @@ enum SignaTheme {
     static let editorialRadius: CGFloat = 26
     static let sheetRadius: CGFloat = 34
     static let capsuleHeight: CGFloat = 54
-    static let sourceRowHeight: CGFloat = 72
     static let appIconSize: CGFloat = 48
     static let minimumTarget: CGFloat = 44
 
@@ -38,22 +37,8 @@ enum SignaTheme {
             reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.30, dampingFraction: 0.88)
         }
 
-        static func hero(reduceMotion: Bool) -> Animation {
-            reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.38, dampingFraction: 0.86)
-        }
-
         static func stepPulse(reduceMotion: Bool) -> Animation {
             reduceMotion ? .easeOut(duration: 0.10) : .spring(response: 0.18, dampingFraction: 0.65)
-        }
-    }
-
-    enum InkStroke {
-        static func selection(reduceMotion: Bool) -> Animation {
-            Motion.selection(reduceMotion: reduceMotion)
-        }
-
-        static func reveal(reduceMotion: Bool) -> AnyTransition {
-            reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94))
         }
     }
 }

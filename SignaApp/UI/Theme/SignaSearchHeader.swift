@@ -56,33 +56,6 @@ struct SignaRootGlassCircle<Content: View>: View {
     }
 }
 
-/// Single-layer 48 pt capsule glass surface for paired root-tab header actions.
-struct SignaRootGlassCapsule<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let base = content()
-            .padding(.horizontal, 3)
-            .frame(height: 48)
-        if #available(iOS 26, *) {
-            base.glassEffect(.regular.interactive(), in: Capsule())
-        } else if reduceTransparency {
-            base.background(SignaTheme.group, in: Capsule())
-                .overlay(Capsule().strokeBorder(SignaTheme.secondary.opacity(0.28), lineWidth: 1))
-        } else {
-            base.background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule().strokeBorder(
-                        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
-                        lineWidth: 0.75
-                    )
-                )
-        }
-    }
-}
-
 /// Morphing single-layer glass surface shared by UI V2.8 root-tab expandable search capsules.
 struct SignaRootMorphGlassSurface<S: InsettableShape>: ViewModifier {
     let shape: S

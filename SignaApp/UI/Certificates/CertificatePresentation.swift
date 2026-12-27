@@ -114,25 +114,3 @@ struct CertificateStatusBadge: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 }
-
-struct DeviceEligibilityLabel: View {
-    let profile: ProvisioningProfile
-    let deviceID: String?
-
-    var body: some View {
-        if profile.provisionsAllDevices {
-            Label("All devices", systemImage: "iphone")
-        } else if let deviceID, !deviceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if profile.authorizes(deviceUDID: deviceID) {
-                Label("Device eligible", systemImage: "checkmark.circle")
-                    .foregroundStyle(SignaTheme.pass)
-            } else {
-                Label("Device not eligible", systemImage: "xmark.circle")
-                    .foregroundStyle(SignaTheme.block)
-            }
-        } else {
-            Label("Device eligibility unknown", systemImage: "questionmark.circle")
-                .foregroundStyle(SignaTheme.secondary)
-        }
-    }
-}
