@@ -206,6 +206,15 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         try ensureNotCancelled()
         try SigningOptionsPatcher.apply(request.signingOptions, toAppBundleAt: appBundleURL)
 
+        // A defaulted display name is not a rename. Leave both the base plist
+        // and any localized overrides alone unless the user changed the name.
+        let proposedName = request.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalName = request.app.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rename = proposedName.isEmpty || proposedName == originalName ? nil : proposedName
+        if let rename {
+            try LocalizedAppNamePatcher.apply(rename, toAppBundleAt: appBundleURL, checkCancellation: ensureNotCancelled)
+        }
+
         // Phase 3: Sign via MIT zsign + OpenSSL 3.6
         try ensureNotCancelled()
         onProgress(snapshot(phase: .sign, fraction: 0.48))
@@ -216,7 +225,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             p12Password: password,
             mobileProvisionURL: provURL,
             bundleID: request.bundleIdentifier,
-            displayName: request.displayName,
+            displayName: rename,
             bundleVersion: request.version,
             iconURL: iconURL,
             dylibURLs: request.injectedDylibURLs,

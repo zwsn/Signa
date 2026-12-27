@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SignaCore
 import SignaEngine
@@ -5,6 +6,20 @@ import XCTest
 
 extension SignaEngineTests {
     func testMixedSigningOptionsSurviveExportAndReverification() async throws {
+        try await verifyReaderExport(requestedName: "Reader", renamedTo: nil)
+    }
+
+    func testRenamedLocalizedStringsAreSealedInExportedIPA() async throws {
+        try await verifyReaderExport(requestedName: "  My Reader 阅读器\n", renamedTo: "My Reader 阅读器")
+    }
+
+    func testWhitespaceDoesNotReplaceOriginalNamesInExportedIPA() async throws {
+        for name in ["  Reader\n", " \t"] {
+            try await verifyReaderExport(requestedName: name, renamedTo: nil)
+        }
+    }
+
+    private func verifyReaderExport(requestedName: String, renamedTo: String?) async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("SignaExport-\(UUID().uuidString)")
         let stage = root.appendingPathComponent("input")
@@ -51,6 +66,28 @@ extension SignaEngineTests {
         ]
         try PropertyListSerialization.data(fromPropertyList: input, format: .xml, options: 0)
             .write(to: app.appendingPathComponent("Info.plist"))
+        let permission = ["NSCameraUsageDescription": "Scan a page"]
+        let localized: [String: Data] = [
+            "en": try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleDisplayName": "Book"], format: .xml, options: 0
+            ),
+            "ar": try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleName": "كتاب"], format: .binary, options: 0
+            ),
+            "zh-Hant": Data(#""CFBundleName" = "讀本";"#.utf8),
+            "Base": Data(#""CFBundleDisplayName" = "Book";"#.utf8),
+            "zh-Hans": try PropertyListSerialization.data(
+                fromPropertyList: permission, format: .xml, options: 0
+            ),
+            "zh_CN": try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleDisplayName": "读本"], format: .binary, options: 0
+            ),
+        ]
+        for (locale, bytes) in localized {
+            let dir = app.appendingPathComponent("\(locale).lproj")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            try bytes.write(to: dir.appendingPathComponent("InfoPlist.strings"))
+        }
         let ipa = root.appendingPathComponent("Reader.ipa")
         try FastIPAArchive.archive(directory: stage, to: ipa)
         let original = try Data(contentsOf: ipa)
@@ -59,7 +96,7 @@ extension SignaEngineTests {
             fileSizeBytes: Int64(original.count), ipaURL: ipa
         )
         let request = SigningRequest(
-            app: item, displayName: item.displayName, bundleIdentifier: profile.bundleIdentifierPattern,
+            app: item, displayName: requestedName, bundleIdentifier: profile.bundleIdentifierPattern,
             version: item.version, identity: identity, profile: profile, compressionMode: .standardExport,
             signingOptions: SigningOptions(enableFileSharing: true, allowProMotion: true, enableGameMode: true)
         )
@@ -84,6 +121,25 @@ extension SignaEngineTests {
         XCTAssertEqual(plist["UIDeviceFamily"] as? [Int], [1])
         XCTAssertNil(plist["UIRequiresFullScreen"])
         XCTAssertNil(plist["UIDesignRequiresCompatibility"])
+
+        XCTAssertEqual(plist["CFBundleName"] as? String, renamedTo ?? "Reader")
+        XCTAssertEqual(plist["CFBundleDisplayName"] as? String, renamedTo)
+        let sealData = try Data(contentsOf: signed.appendingPathComponent("_CodeSignature/CodeResources"))
+        let seal = try XCTUnwrap(PropertyListSerialization.propertyList(from: sealData, format: nil) as? [String: Any])
+        let files = try XCTUnwrap(seal["files2"] as? [String: [String: Any]])
+        for (locale, originalBytes) in localized {
+            let path = "\(locale).lproj/InfoPlist.strings"
+            let bytes = try Data(contentsOf: signed.appendingPathComponent(path))
+            XCTAssertEqual(files[path]?["hash2"] as? Data, Data(SHA256.hash(data: bytes)), path)
+            if let renamedTo, locale != "zh-Hans" {
+                let info = try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: String])
+                XCTAssertEqual(info["CFBundleDisplayName"], renamedTo, path)
+                let hadBundleName = locale == "ar" || locale == "zh-Hant"
+                XCTAssertEqual(info["CFBundleName"], hadBundleName ? renamedTo : nil, path)
+            } else {
+                XCTAssertEqual(bytes, originalBytes, path)
+            }
+        }
 
         let report = SignatureIntegrityVerifier.verify(
             appBundleURL: signed, signingCertSHA1: identity.sha1Fingerprint,
