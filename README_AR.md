@@ -133,7 +133,7 @@ npx wrangler deploy
 
 ## البناء من المصدر
 
-المتطلبات: نظام macOS مع Xcode 16+ (أو إصدار أحدث من iOS SDK) و [XcodeGen](https://github.com/yonaskolb/XcodeGen) و SwiftPM.
+المتطلبات: نظام macOS مع Xcode 26+ (حزمة iOS 26+ SDK، مع بقاء الحد الأدنى للتشغيل iOS 17.0+) و [XcodeGen](https://github.com/yonaskolb/XcodeGen) و SwiftPM.
 
 </div>
 

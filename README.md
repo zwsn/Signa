@@ -109,7 +109,7 @@ Never. `.p12` keys and passwords remain strictly in the iOS Keychain, signing ru
 
 ## Build From Source
 
-Requirements: macOS with Xcode 16+ (or newer iOS SDK), [XcodeGen](https://github.com/yonaskolb/XcodeGen), and SwiftPM.
+Requirements: macOS with Xcode 26+ (iOS 26+ SDK; deployment target remains iOS 17.0+), [XcodeGen](https://github.com/yonaskolb/XcodeGen), and SwiftPM.
 
 ```sh
 brew install xcodegen

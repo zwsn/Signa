@@ -109,7 +109,7 @@ npx wrangler deploy
 
 ## 从源码构建
 
-环境要求：macOS、Xcode 16+（或更新的 iOS SDK）、[XcodeGen](https://github.com/yonaskolb/XcodeGen)。
+环境要求：macOS、Xcode 26+（需 iOS 26+ SDK，最低运行支持仍为 iOS 17.0+）、[XcodeGen](https://github.com/yonaskolb/XcodeGen)。
 
 ```sh
 brew install xcodegen
