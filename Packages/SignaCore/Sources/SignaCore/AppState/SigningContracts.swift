@@ -294,7 +294,7 @@ public enum SigningEngineError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .engineUnavailable:
-            "On-device signing engine is not yet linked (Phase 2B in progress)."
+            "On-device signing engine is currently unavailable."
         case .cancelled:
             "Signing was cancelled."
         case .preSignValidationFailed(let issue):

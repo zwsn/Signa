@@ -13,7 +13,19 @@ struct LocalInstallView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var preparing = false
     @State private var sentToiOS = false
-    @State private var errorMessage: String?
+    @State private var errorMessage: InstallErrorText?
+
+    private enum InstallErrorText {
+        case localized(LocalizedStringKey)
+        case raw(String)
+
+        var text: Text {
+            switch self {
+            case .localized(let key): Text(key)
+            case .raw(let message): Text(verbatim: message)
+            }
+        }
+    }
 
     private var isSelfUpdate: Bool {
         SignaAppViewModel.isCurrentAppBundleIdentifier(app.bundleIdentifier)
@@ -128,7 +140,7 @@ struct LocalInstallView: View {
                     }
 
                     if let errorMessage {
-                        Text(errorMessage)
+                        errorMessage.text
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(SignaTheme.block)
                             .padding(12)
@@ -363,14 +375,14 @@ struct LocalInstallView: View {
                     if accepted {
                         sentToiOS = true
                     } else {
-                        errorMessage = "iOS did not accept the install request."
+                        errorMessage = .localized("iOS did not accept the install request.")
                     }
                 }
             } catch is CancellationError {
                 // The request was stopped or replaced before iOS could be contacted.
                 return
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = .raw(error.localizedDescription)
             }
         }
     }
