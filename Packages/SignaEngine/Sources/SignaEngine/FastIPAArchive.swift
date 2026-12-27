@@ -54,6 +54,11 @@ private func zipProgressTrampoline(processed: UInt64, total: UInt64, context: Un
 }
 
 public enum FastIPAArchive {
+    private static func errorMessage(_ buffer: [CChar]) -> String {
+        let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     public static func extract(
         zipURL: URL,
         to destinationDir: URL,
@@ -87,7 +92,7 @@ public enum FastIPAArchive {
             }
         }
         if rc != 0 {
-            let msg = String(cString: errBuf)
+            let msg = errorMessage(errBuf)
             throw FastArchiveError.failed(msg.isEmpty ? "Fast unzip failed (code \(rc))." : msg)
         }
     }
@@ -134,7 +139,7 @@ public enum FastIPAArchive {
             }
         }
         if rc != 0 {
-            let msg = String(cString: errBuf)
+            let msg = errorMessage(errBuf)
             throw FastArchiveError.failed(msg.isEmpty ? "Fast zip failed (code \(rc))." : msg)
         }
     }
