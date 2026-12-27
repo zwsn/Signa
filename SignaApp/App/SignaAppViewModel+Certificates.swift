@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SignaCore
 import SignaEngine
 
@@ -172,18 +173,42 @@ extension SignaAppViewModel {
 
     // MARK: - OCSP
 
+    public func refreshAllOCSPStatuses() async {
+        await withTaskGroup(of: Void.self) { group in
+            for id in identities.map(\.id) {
+                group.addTask { await self.refreshOCSPStatus(forIdentityID: id) }
+            }
+        }
+    }
+
+    private static let ocspLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.signa.app", category: "OCSP")
+
+    private enum OCSPStage: String {
+        case material, inspection, responderURL, issuer, request
+    }
+
+    private func recordRefresh(_ status: OCSPStatus, at index: Int, stage: OCSPStage = .request) {
+        guard !Task.isCancelled else { return }
+        switch status {
+        case .unknown: Self.ocspLogger.notice("Unknown OCSP status at stage: \(stage.rawValue, privacy: .public)")
+        case .offline: Self.ocspLogger.notice("OCSP offline: network unavailable")
+        default: break
+        }
+        identities[index].recordOCSPStatus(status)
+    }
+
     /// Live RFC 6960 OCSP verification matching the leaf certificate against its PKCS#12 chain
     /// and all embedded Apple WWDR G1–G8 intermediates.
     public func refreshOCSPStatus(forIdentityID id: String) async {
-        guard let idx = identities.firstIndex(where: { $0.id == id }) else { return }
+        guard !Task.isCancelled, let idx = identities.firstIndex(where: { $0.id == id }) else { return }
         if let notAfter = identities[idx].notAfter, notAfter <= Date() {
-            identities[idx].recordOCSPStatus(.expired)
+            recordRefresh(.expired, at: idx)
             return
         }
 
         let key = identities[idx].materialKey
         guard let p12Data = try? keychainStore.loadSecret(account: "\(key).p12") else {
-            identities[idx].recordOCSPStatus(.unknown(reason: "Certificate data unavailable."))
+            recordRefresh(.unknown(reason: "Certificate data unavailable."), at: idx, stage: .material)
             return
         }
         let passwordData = try? keychainStore.loadSecret(account: "\(key).password")
@@ -193,26 +218,29 @@ extension SignaAppViewModel {
         do {
             inspected = try PKCS12Inspector.inspectWithChain(p12Data: p12Data, password: password)
         } catch {
-            identities[idx].recordOCSPStatus(.unknown(reason: error.localizedDescription))
+            recordRefresh(.unknown(reason: error.localizedDescription), at: idx, stage: .inspection)
             return
         }
 
         guard inspected.leaf.sha256Fingerprint == id else {
-            identities[idx].recordOCSPStatus(.unknown(reason: "Certificate data unavailable."))
+            recordRefresh(.unknown(reason: "Certificate data unavailable."), at: idx, stage: .material)
             return
         }
         await refreshOCSPStatus(using: inspected)
     }
 
-    private func refreshOCSPStatus(using inspected: (leaf: X509CertificateInfo, chain: [X509CertificateInfo])) async {
+    func refreshOCSPStatus(
+        using inspected: (leaf: X509CertificateInfo, chain: [X509CertificateInfo]),
+        transport: OCSPHTTPTransport = URLSessionOCSPTransport()
+    ) async {
         let id = inspected.leaf.sha256Fingerprint
-        guard let idx = identities.firstIndex(where: { $0.id == id }) else { return }
+        guard !Task.isCancelled, let idx = identities.firstIndex(where: { $0.id == id }) else { return }
         if let notAfter = inspected.leaf.notAfter, notAfter <= Date() {
-            identities[idx].recordOCSPStatus(.expired)
+            recordRefresh(.expired, at: idx)
             return
         }
         guard !inspected.leaf.ocspResponderURLs.isEmpty else {
-            identities[idx].recordOCSPStatus(.unknown(reason: "No OCSP responder URL in certificate."))
+            recordRefresh(.unknown(reason: "No OCSP responder URL in certificate."), at: idx, stage: .responderURL)
             return
         }
 
@@ -228,13 +256,15 @@ extension SignaAppViewModel {
             }
         }
         guard let issuer else {
-            identities[idx].recordOCSPStatus(.unknown(reason: "Issuing Apple WWDR intermediate certificate not found."))
+            recordRefresh(.unknown(reason: "Issuing Apple WWDR intermediate certificate not found."), at: idx, stage: .issuer)
             return
         }
 
-        let status = await OCSPClient.checkStatus(cert: inspected.leaf, issuer: issuer)
+        guard let status = await OCSPClient.checkStatusIfNotCancelled(
+            cert: inspected.leaf, issuer: issuer, transport: transport
+        ), !Task.isCancelled else { return }
         if let currentIdx = identities.firstIndex(where: { $0.id == id }) {
-            identities[currentIdx].recordOCSPStatus(status)
+            recordRefresh(status, at: currentIdx)
         }
     }
 

@@ -49,9 +49,7 @@ struct CertificatesTabView: View {
                         .padding(.bottom, 100)
                     }
                     .refreshable {
-                        for id in model.identities.map(\.id) {
-                            await model.refreshOCSPStatus(forIdentityID: id)
-                        }
+                        await model.refreshAllOCSPStatuses()
                     }
                 }
             }
@@ -93,6 +91,7 @@ struct CertificatesTabView: View {
             .task {
                 let staleThreshold = Date().addingTimeInterval(-600)
                 for identity in model.identities {
+                    guard !Task.isCancelled else { return }
                     if identity.ocspCheckedAt == nil || (identity.ocspCheckedAt ?? .distantPast) < staleThreshold {
                         await model.refreshOCSPStatus(forIdentityID: identity.id)
                     }

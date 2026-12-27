@@ -171,6 +171,52 @@ final class OCSPClientTests: XCTestCase {
         }
     }
 
+    func testBoundSerialAcceptsUnsignedOrRedundantPaddingOnlyForTheSameNumber() throws {
+        let cert = try X509CertificateParser.parse(der: TestFixtures.makeSyntheticCertDER(
+            serial: [0, 0x81], ocspURL: "https://ocsp.example/"
+        ))
+        for bytes in [Data([0x81]), Data([0, 0, 0x81])] {
+            let data = response([single(certID(cert, serial: bytes))])
+            XCTAssertEqual(try OCSPClient.parseResponseDER(data, now: Date(), matching: (cert, cert)), .active)
+            XCTAssertThrowsError(try OCSPClient.parseResponseDER(data))
+        }
+        for bytes in [Data(), Data([0, 0, 0x82])] {
+            let data = response([single(certID(cert, serial: bytes))])
+            XCTAssertThrowsError(try OCSPClient.parseResponseDER(data, now: Date(), matching: (cert, cert)))
+        }
+    }
+
+    func testCancelledTransportReturnsNoStatus() async throws {
+        let cert = try X509CertificateParser.parse(der: TestFixtures.makeSyntheticCertDER(ocspURL: "https://ocsp.example/"))
+        for error: Error in [CancellationError(), URLError(.cancelled)] {
+            let result = await OCSPClient.checkStatusIfNotCancelled(
+                cert: cert, issuer: cert, transport: MockOCSPTransport(result: .failure(error))
+            )
+            XCTAssertNil(result)
+        }
+    }
+
+    func testClockSkewLimits() throws {
+        let cert = try X509CertificateParser.parse(der: TestFixtures.makeSyntheticCertDER())
+        let id = certID(cert)
+        let start = Date(timeIntervalSince1970: 1_735_689_600)
+        let revoked = DERParser.encodeTLV(tag: 0xA1, content: generalizedTime("20250101000500Z"))
+        let cases: [(Data, Date, TimeInterval, OCSPStatus)] = [
+            (single(id, thisUpdate: "20241231230000Z"), start.addingTimeInterval(-300), -1, .active),
+            (single(id, thisUpdate: "20250101000500Z"), start, -1, .active),
+            (single(id, nextUpdate: "20250101000000Z"), start.addingTimeInterval(300), 1, .active),
+            (single(id, status: revoked), start, -1, .revoked(date: start.addingTimeInterval(300), reason: nil)),
+        ]
+        for (row, now, direction, expected) in cases {
+            let data = response([row])
+            XCTAssertThrowsError(try OCSPClient.parseResponseDER(data, now: now))
+            XCTAssertEqual(try OCSPClient.parseResponseDER(data, now: now, clockSkewLeeway: 300), expected)
+            XCTAssertThrowsError(try OCSPClient.parseResponseDER(
+                data, now: now.addingTimeInterval(direction), clockSkewLeeway: 300
+            ))
+        }
+    }
+
     func testFreshnessBoundsAreInclusiveAndNextUpdateIsOptional() throws {
         let cert = try X509CertificateParser.parse(der: TestFixtures.makeSyntheticCertDER())
         let id = certID(cert)

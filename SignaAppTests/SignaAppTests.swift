@@ -151,6 +151,45 @@ final class SignaAppTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledRefreshPreservesActiveIdentity() async throws {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        var identity = SigningFixture.identity([])
+        identity.ocspCheckedAt = .distantPast
+        model.identities = [identity]
+        let task = Task { @MainActor in await model.refreshAllOCSPStatuses() }
+        task.cancel()
+        await task.value
+        XCTAssertEqual(model.identities, [identity])
+
+        struct CancelledTransport: OCSPHTTPTransport {
+            func sendOCSPRequest(_ body: Data, to url: URL) async throws -> Data {
+                throw URLError(.cancelled)
+            }
+        }
+        let hash = Data(repeating: 1, count: 20)
+        let certificate = X509CertificateInfo(
+            rawDER: Data(), serialNumber: Data([1]), commonName: "Fixture", teamID: nil,
+            issuerRawDER: Data(), issuerNameSHA1: hash, subjectPublicKeyBytes: Data(), subjectPublicKeySHA1: hash,
+            notBefore: nil, notAfter: nil, ocspResponderURLs: [try XCTUnwrap(URL(string: "https://ocsp.example/"))],
+            sha1Fingerprint: identity.sha1Fingerprint, sha256Fingerprint: identity.id, subjectNameSHA1: hash
+        )
+        await model.refreshOCSPStatus(using: (certificate, [certificate]), transport: CancelledTransport())
+        XCTAssertEqual(model.identities, [identity])
+    }
+
+    @MainActor
+    func testRefreshAllUpdatesEachIdentityWithoutNetwork() async {
+        let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
+        model.identities = [
+            SigningFixture.identity([], fingerprint256: "missing"),
+            SigningFixture.identity([], end: .distantPast, fingerprint256: "expired"),
+        ]
+        await model.refreshAllOCSPStatuses()
+        XCTAssertEqual(model.identities.map(\.ocspStatus), [.unknown(reason: "Certificate data unavailable."), .expired])
+        XCTAssertTrue(model.identities.allSatisfy { $0.ocspCheckedAt != nil })
+    }
+
+    @MainActor
     func testMissingCertificateDataUpdatesOnlyRequestedIdentityWithoutNetwork() async throws {
         let model = SignaAppViewModel(signingEngine: PendingSigningEngine(), keychainStore: InMemoryKeychainStore())
         let identity = try XCTUnwrap(SignaAppViewModel.preview.selectedIdentity)

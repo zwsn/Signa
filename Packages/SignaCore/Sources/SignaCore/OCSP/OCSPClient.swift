@@ -98,7 +98,8 @@ public enum OCSPClient {
 
     static func parseResponseDER(
         _ data: Data, now: Date,
-        matching request: (cert: X509CertificateInfo, issuer: X509CertificateInfo)? = nil
+        matching request: (cert: X509CertificateInfo, issuer: X509CertificateInfo)? = nil,
+        clockSkewLeeway: TimeInterval = 0
     ) throws -> OCSPStatus {
         let root = try DERParser.parseRoot(data)
         guard root.tag == 0x30 else { throw OCSPError.invalidResponse }
@@ -139,7 +140,7 @@ public enum OCSPClient {
         } else {
             _ = try explicitValue(response[start], tag: 0x30)
         }
-        guard try date(response[start + 1]) <= now else { throw OCSPError.invalidResponse }
+        guard try date(response[start + 1]) <= now.addingTimeInterval(clockSkewLeeway) else { throw OCSPError.invalidResponse }
         if response.count == start + 4 { _ = try explicitValue(response[start + 3], tag: 0x30) }
 
         // A responder may include other certificates. Never return the first row blindly,
@@ -156,7 +157,7 @@ public enum OCSPClient {
             match = row
         }
         guard let match else { throw OCSPError.invalidResponse }
-        return try parseStatus(match, now: now)
+        return try parseStatus(match, now: now, clockSkewLeeway: clockSkewLeeway)
     }
 
     private static func matches(
@@ -164,11 +165,16 @@ public enum OCSPClient {
     ) throws -> Bool {
         let id = try node.children()
         guard id.count == 4, id[0].tag == 0x30, id[1].tag == 0x04, id[2].tag == 0x04,
-              id[3].tag == 0x02, let first = id[3].value.first, first < 0x80 else {
+              id[3].tag == 0x02, !id[3].value.isEmpty else {
             throw OCSPError.invalidResponse
         }
-        if first == 0, let second = id[3].value.dropFirst().first, second < 0x80 {
-            throw OCSPError.invalidResponse
+        let serial = id[3].value
+        // Only a known request lets us disambiguate a missing or redundant sign byte.
+        if request == nil {
+            guard let first = serial.first, first < 0x80 else { throw OCSPError.invalidResponse }
+            if first == 0, let second = serial.dropFirst().first, second < 0x80 {
+                throw OCSPError.invalidResponse
+            }
         }
         let algorithm = try id[0].children()
         guard algorithm.count == 1 || (algorithm.count == 2 && algorithm[1].raw == DERParser.encodeNull()) else {
@@ -179,7 +185,8 @@ public enum OCSPClient {
         guard let request else { return true }
         return id[1].value == request.issuer.subjectNameSHA1
             && id[2].value == request.issuer.subjectPublicKeySHA1
-            && id[3].value == request.cert.serialNumber
+            && (serial == request.cert.serialNumber
+                || serial.drop(while: { $0 == 0 }) == request.cert.serialNumber.drop(while: { $0 == 0 }))
     }
 
     private static func explicitValue(_ wrapper: DERNode, tag: UInt8) throws -> DERNode {
@@ -194,12 +201,12 @@ public enum OCSPClient {
         return date
     }
 
-    private static func parseStatus(_ row: [DERNode], now: Date) throws -> OCSPStatus {
+    private static func parseStatus(_ row: [DERNode], now: Date, clockSkewLeeway: TimeInterval = 0) throws -> OCSPStatus {
         // RFC 6960 §4.2.2.1: nextUpdate is optional; when present it bounds freshness.
-        guard try date(row[2]) <= now else { throw OCSPError.invalidResponse }
+        guard try date(row[2]) <= now.addingTimeInterval(clockSkewLeeway) else { throw OCSPError.invalidResponse }
         var index = 3
         if row.count > index, row[index].tag == 0xA0 {
-            guard try date(explicitValue(row[index], tag: 0x18)) >= now else { throw OCSPError.invalidResponse }
+            guard try date(explicitValue(row[index], tag: 0x18)) >= now.addingTimeInterval(-clockSkewLeeway) else { throw OCSPError.invalidResponse }
             index += 1
         }
         if row.count > index {
@@ -217,7 +224,7 @@ public enum OCSPClient {
             let revoked = try status.children()
             guard (1...2).contains(revoked.count) else { throw OCSPError.invalidResponse }
             let time = try date(revoked[0])
-            guard time <= now else { throw OCSPError.invalidResponse }
+            guard time <= now.addingTimeInterval(clockSkewLeeway) else { throw OCSPError.invalidResponse }
             var reason: String?
             if revoked.count == 2 {
                 guard revoked[1].tag == 0xA0 else { throw OCSPError.invalidResponse }
@@ -237,14 +244,31 @@ public enum OCSPClient {
         responderURL: URL? = nil,
         transport: OCSPHTTPTransport = URLSessionOCSPTransport()
     ) async -> OCSPStatus {
+        await checkStatusIfNotCancelled(cert: cert, issuer: issuer, responderURL: responderURL, transport: transport)
+            ?? .unknown(reason: "OCSP request cancelled.")
+    }
+
+    /// Cancellation is not a certificate status; callers should retain their last observation.
+    public static func checkStatusIfNotCancelled(
+        cert: X509CertificateInfo,
+        issuer: X509CertificateInfo,
+        responderURL: URL? = nil,
+        transport: OCSPHTTPTransport = URLSessionOCSPTransport()
+    ) async -> OCSPStatus? {
+        guard !Task.isCancelled else { return nil }
         guard let url = responderURL ?? cert.ocspResponderURLs.first else {
             return .unknown(reason: "No OCSP responder URL present in certificate.")
         }
         let requestDER = buildRequestDER(cert: cert, issuer: issuer)
         do {
             let responseDER = try await transport.sendOCSPRequest(requestDER, to: url)
-            return try parseResponseDER(responseDER, now: Date(), matching: (cert, issuer))
+            try Task.checkCancellation()
+            let status = try parseResponseDER(responseDER, now: Date(), matching: (cert, issuer), clockSkewLeeway: 300)
+            return Task.isCancelled ? nil : status
+        } catch is CancellationError {
+            return nil
         } catch let urlError as URLError {
+            guard !Task.isCancelled, urlError.code != .cancelled else { return nil }
             switch urlError.code {
             case .notConnectedToInternet,
                  .timedOut,
@@ -259,7 +283,7 @@ public enum OCSPClient {
                 return .unknown(reason: urlError.localizedDescription)
             }
         } catch {
-            return .unknown(reason: error.localizedDescription)
+            return Task.isCancelled ? nil : .unknown(reason: error.localizedDescription)
         }
     }
 
