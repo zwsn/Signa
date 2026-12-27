@@ -117,7 +117,6 @@ struct SignaRootExpandableSearchHeader<RestingCapsuleContent: View, EmptyTrailin
     let namespace: Namespace.ID
     let onDismissSearch: () -> Void
     var restingTrailingReservedWidth: CGFloat = 156
-    var entryTitleFade: Double = 0.086
     @ViewBuilder let restingCapsuleContent: () -> RestingCapsuleContent
     @ViewBuilder let emptyTrailing: () -> EmptyTrailing
 
@@ -138,7 +137,7 @@ struct SignaRootExpandableSearchHeader<RestingCapsuleContent: View, EmptyTrailin
                         .animation(
                             reduceMotion
                                 ? .easeInOut(duration: 0.08)
-                                : (isSearching ? .easeOut(duration: entryTitleFade) : .easeIn(duration: 0.16).delay(0.09)),
+                                : (isSearching ? .easeOut(duration: 0.086) : .easeIn(duration: 0.16).delay(0.09)),
                             value: isSearching
                         )
                         .allowsHitTesting(!isSearching)
