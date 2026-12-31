@@ -184,7 +184,10 @@ public final class SignaAppViewModel {
         self.sourceDataLoader = sourceDataLoader
         self.signingEngine = signingEngine ?? SignaSigningEngine(
             keychainStore: keychainStore,
-            deviceUDIDProvider: { udidBox.get() }
+            deviceUDIDProvider: { udidBox.get() },
+            substrateShimProvider: {
+                Bundle.main.privateFrameworksURL?.appendingPathComponent("libSignaSubstrate.dylib")
+            }
         )
 
         let loaded: SignaStateStore.Snapshot?

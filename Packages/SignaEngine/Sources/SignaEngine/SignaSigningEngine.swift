@@ -8,6 +8,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
 
     private let keychainStore: KeychainStoreProtocol
     private let profileDataLoader: ProfileDataLoader
+    private let substrateShimProvider: @Sendable () -> URL?
     private let signedOutputDirectory: URL
     private let deviceUDIDProvider: @Sendable () -> String?
     // sign() stays serialized. Cancellation must not queue behind its synchronous native work.
@@ -17,10 +18,12 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
         keychainStore: KeychainStoreProtocol = KeychainCertificateStore(),
         signedOutputDirectory: URL? = nil,
         deviceUDIDProvider: @escaping @Sendable () -> String? = { nil },
-        profileDataLoader: ProfileDataLoader? = nil
+        profileDataLoader: ProfileDataLoader? = nil,
+        substrateShimProvider: @escaping @Sendable () -> URL? = { nil }
     ) {
         self.keychainStore = keychainStore
         self.deviceUDIDProvider = deviceUDIDProvider
+        self.substrateShimProvider = substrateShimProvider
 
         if let signedOutputDirectory {
             self.signedOutputDirectory = signedOutputDirectory
@@ -215,6 +218,16 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             try LocalizedAppNamePatcher.apply(rename, toAppBundleAt: appBundleURL, checkCancellation: ensureNotCancelled)
         }
 
+        // Resolve Substrate/ElleKit/Substitute dependencies on temporary copies before sealing.
+        try ensureNotCancelled()
+        let resolvedDylibURLs = try SubstrateDependencyResolver.prepareInjectedDylibs(
+            request.injectedDylibURLs,
+            forAppBundleAt: appBundleURL,
+            workDir: workDir,
+            substrateShimProvider: substrateShimProvider,
+            checkCancellation: ensureNotCancelled
+        )
+
         // Phase 3: Sign via MIT zsign + OpenSSL 3.6
         try ensureNotCancelled()
         onProgress(snapshot(phase: .sign, fraction: 0.48))
@@ -228,7 +241,7 @@ public actor SignaSigningEngine: SignaSigningEngineProtocol {
             displayName: rename,
             bundleVersion: request.version,
             iconURL: iconURL,
-            dylibURLs: request.injectedDylibURLs,
+            dylibURLs: resolvedDylibURLs,
             removeDylibLoadPaths: request.removedDylibLoadPaths,
             weakInject: false,
             removeExtensions: request.extensionPolicy == .removeAll,
