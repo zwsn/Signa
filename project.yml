@@ -87,6 +87,12 @@ targets:
       - package: SignaEngine
       - package: SignaInstall
       - target: SignaLiveActivity
+      - target: SignaSubstrate
+        link: false
+        embed: true
+        codeSign: true
+        copy:
+          destination: frameworks
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(SIGNA_BUNDLE_ID_BASE)"
@@ -132,6 +138,29 @@ targets:
         INFOPLIST_FILE: SignaLiveActivity/Info.plist
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
+  SignaSubstrate:
+    type: library.dynamic
+    platform: iOS
+    deploymentTarget: "17.0"
+    productName: libSignaSubstrate
+    sources:
+      - path: SignaSubstrate
+    settings:
+      base:
+        PRODUCT_NAME: libSignaSubstrate
+        EXECUTABLE_PREFIX: ""
+        LD_DYLIB_INSTALL_NAME: "@executable_path/Frameworks/libSignaSubstrate.dylib"
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+        GCC_SYMBOLS_PRIVATE_EXTERN: YES
+        OTHER_CFLAGS:
+          - "-Wall"
+          - "-Wextra"
+          - "-Werror"
+        OTHER_LDFLAGS:
+          - "-lobjc"
   # Hostless business-logic tests: no iOS launch, real credentials or live services.
   SignaAppTests:
     type: bundle.unit-test
@@ -141,6 +170,7 @@ targets:
       # Discover all hostless suites here. The catalog test reads the source .xcstrings
       # via #filePath, not a compiled or copied localization in the test bundle.
       - path: SignaAppTests
+      - path: SignaSubstrate
       - path: SignaApp/App/SignaAppViewModel.swift
       - path: SignaApp/App/SignaAppViewModel+Certificates.swift
       - path: SignaApp/App/SignaAppViewModel+Downloads.swift
@@ -177,6 +207,8 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.9"
+        OTHER_LDFLAGS:
+          - "-lobjc"
     scheme:
       testTargets:
         - SignaAppTests

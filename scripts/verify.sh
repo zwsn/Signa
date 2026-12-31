@@ -46,7 +46,7 @@ def files(*args):
     return {Path(os.fsdecode(p)) for p in git("ls-files", "-z", *args).split(b"\0") if p}
 
 # A public layout allowlist keeps local-only material out without naming it.
-inputs = {"SignaApp", "SignaLiveActivity", "SignaAppTests", "Packages", "project.yml"}
+inputs = {"SignaApp", "SignaLiveActivity", "SignaSubstrate", "SignaAppTests", "Packages", "project.yml"}
 public = inputs | {"scripts", ".github", ".gitignore", ".gitattributes", "LICENSE"}
 docs = re.compile(r"(?:README(?:_[A-Z]{2})?|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|LICENSE|"
                   r"CHANGELOG|ARCHITECTURE|PRIVACY|THIRD_PARTY_NOTICES)\.md", re.I)
