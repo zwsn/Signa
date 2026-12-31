@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/iOS-17.0%2B-1558BF?style=flat-square" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square" alt="Swift 5.9">
   <img src="https://img.shields.io/badge/License-GPL--3.0-2AA69A?style=flat-square" alt="License GPL-3.0">
-  <img src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%C2%B7%20%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-3B4252?style=flat-square" alt="EN / Simplified Chinese / Arabic RTL">
+  <img src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20ZH%20%C2%B7%20AR-3B4252?style=flat-square" alt="EN / Simplified Chinese / Arabic RTL">
 </p>
 
 > **Need a signing certificate?** Signa works with any standard `.p12` + `.mobileprovision` file. If you don't have one yet, [UDIDSign](https://udidsign.com/p12-certificate) provides instant device-bound full-entitlement `.p12` kits with built-in 1-tap QR / Order ID sync directly into Signa.

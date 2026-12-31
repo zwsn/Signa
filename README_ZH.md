@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/iOS-17.0%2B-1558BF?style=flat-square" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square" alt="Swift 5.9">
   <img src="https://img.shields.io/badge/License-GPL--3.0-2AA69A?style=flat-square" alt="License GPL-3.0">
-  <img src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%C2%B7%20%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-3B4252?style=flat-square" alt="EN / 简体中文 / العربية">
+  <img src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20ZH%20%C2%B7%20AR-3B4252?style=flat-square" alt="EN / 简体中文 / العربية">
 </p>
 
 > **还没有签名证书？** Signa 支持导入任意标准 `.p12` 与 `.mobileprovision` 证书；如果手头没有，可通过 [UDIDSign](https://udidsign.com/p12-certificate) 获取即买即发的设备绑定全权限 `.p12` 证书，支持在 Signa 内扫码或输入订单号一键同步。
