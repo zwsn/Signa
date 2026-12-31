@@ -320,6 +320,7 @@ final class SignaEngineTests: XCTestCase {
         let foundDylibs = try IPAInspector.inspectEmbeddedDylibs(ipaURL: injectedIPAURL)
         XCTAssertTrue(foundDylibs.contains { $0.fileName == "CustomTweak.dylib" }, "Expected CustomTweak.dylib in \(foundDylibs)")
         let targetLoadPath = try XCTUnwrap(foundDylibs.first { $0.fileName == "CustomTweak.dylib" }?.loadPath)
+        XCTAssertEqual(targetLoadPath, "@executable_path/Frameworks/CustomTweak.dylib")
 
         // Now re-sign the injected IPA marking CustomTweak.dylib for removal
         let injectedAppItem = ImportedAppItem(
@@ -345,6 +346,9 @@ final class SignaEngineTests: XCTestCase {
         let strippedIPAURL = try XCTUnwrap(stripRes.signedIPAURL)
         let remainingDylibs = try IPAInspector.inspectEmbeddedDylibs(ipaURL: strippedIPAURL)
         XCTAssertFalse(remainingDylibs.contains { $0.fileName == "CustomTweak.dylib" }, "CustomTweak.dylib must be removed")
+        let strippedOut = root.appendingPathComponent("stripped-out", isDirectory: true)
+        try FastIPAArchive.extract(zipURL: strippedIPAURL, to: strippedOut)
+        XCTAssertFalse(fm.fileExists(atPath: strippedOut.appendingPathComponent("Payload/Demo.app/Frameworks/CustomTweak.dylib").path))
 
         // 10. Scenario F: Read-only 0555 embedded framework + unsigned main Mach-O (mirrors Signa-0.1.0.ipa Release build)
         let roStage = root.appendingPathComponent("ro-unsigned", isDirectory: true)

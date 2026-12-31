@@ -17,6 +17,7 @@ extension SignaEngineTests {
             "/usr/lib/libsubstitute.dylib",
             "/var/jb/usr/lib/libhooker.dylib",
             "@executable_path/Frameworks/libSignaSubstrate.dylib",
+            "@loader_path/libSignaSubstrate.dylib",
         ]
         for path in matching {
             XCTAssertTrue(SubstrateDependencyResolver.isSubstrateDependencyPath(path), path)
@@ -85,7 +86,7 @@ extension SignaEngineTests {
         XCTAssertTrue(fm.fileExists(atPath: app.appendingPathComponent("Frameworks/libSignaSubstrate.dylib").path))
 
         let deps = try MachODylibDependencyRewriter.listDependencies(at: resolved[0])
-        XCTAssertTrue(deps.contains("@executable_path/Frameworks/libSignaSubstrate.dylib"))
+        XCTAssertTrue(deps.contains("@loader_path/libSignaSubstrate.dylib"))
         for alias in aliases {
             XCTAssertFalse(deps.contains(alias), "Alias \(alias) should have been rewritten")
         }
@@ -122,7 +123,7 @@ extension SignaEngineTests {
         XCTAssertFalse(shimInvoked)
         XCTAssertFalse(fm.fileExists(atPath: frameworks.appendingPathComponent("libSignaSubstrate.dylib").path))
         let deps = try MachODylibDependencyRewriter.listDependencies(at: resolved[0])
-        XCTAssertTrue(deps.contains("@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"))
+        XCTAssertTrue(deps.contains("@loader_path/CydiaSubstrate.framework/CydiaSubstrate"))
 
         // Symlink Frameworks directory must be rejected safely.
         let evilApp = root.appendingPathComponent("Evil.app", isDirectory: true)
@@ -228,13 +229,15 @@ extension SignaEngineTests {
         try FastIPAArchive.extract(zipURL: XCTUnwrap(result.signedIPAURL), to: out)
         let signedApp = out.appendingPathComponent("Payload/Demo.app")
         XCTAssertTrue(fm.fileExists(atPath: signedApp.appendingPathComponent("Frameworks/libSignaSubstrate.dylib").path))
+        XCTAssertTrue(fm.fileExists(atPath: signedApp.appendingPathComponent("Frameworks/DemoTweak.dylib").path))
+        XCTAssertFalse(fm.fileExists(atPath: signedApp.appendingPathComponent("DemoTweak.dylib").path))
         let signedPluginDeps = try MachODylibDependencyRewriter.listDependencies(
-            at: signedApp.appendingPathComponent("DemoTweak.dylib")
+            at: signedApp.appendingPathComponent("Frameworks/DemoTweak.dylib")
         )
-        XCTAssertTrue(signedPluginDeps.contains("@executable_path/Frameworks/libSignaSubstrate.dylib"))
+        XCTAssertTrue(signedPluginDeps.contains("@loader_path/libSignaSubstrate.dylib"))
         XCTAssertFalse(signedPluginDeps.contains("/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"))
         let mainDeps = try MachODylibDependencyRewriter.listDependencies(at: signedApp.appendingPathComponent("Demo"))
-        XCTAssertTrue(mainDeps.contains("@executable_path/DemoTweak.dylib"))
+        XCTAssertTrue(mainDeps.contains("@executable_path/Frameworks/DemoTweak.dylib"))
     }
 
     private func buildArm64Dylib(in root: URL, name: String, installName: String) throws -> URL {

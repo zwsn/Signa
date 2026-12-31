@@ -480,14 +480,14 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	} else if (m_bInjectExtensions && !m_arrInjectDylibNames.empty() && IsAppExtensionPath(strFolder)) {
 		// App extensions run as separate processes and don't inherit the main
 		// app's injected dylibs, so inject them here too. The dylibs stay as a
-		// single shared copy at the app root, referenced from the extension
-		// executable via a relative path back up to it.
+		// single shared copy under the app's Frameworks folder, referenced from
+		// the extension executable via a relative path back up to it.
 		string strPrefix;
 		for (size_t i = 0, n = 1 + (size_t)count(strFolder.begin(), strFolder.end(), '/'); i < n; i++) {
 			strPrefix += "../";
 		}
 		for (const string& strName : m_arrInjectDylibNames) {
-			string strLoadPath = "@executable_path/" + strPrefix + strName;
+			string strLoadPath = "@executable_path/" + strPrefix + "Frameworks/" + strName;
 			if (macho.InjectDylib(m_bWeakInject, strLoadPath.c_str())) {
 				bForceSign = true;
 			}
@@ -936,13 +936,19 @@ bool ZBundle::SignFolder(ZSignAsset* pSignAsset,
 
 	if (!arrInjectDylibs.empty()) {
 		m_bForceSign = true;
+		if (!ZFile::CreateFolderV("%s/Frameworks", m_strAppFolder.c_str())) {
+			ZLog::ErrorV(">>> Can't create Frameworks folder! %s\n", m_strAppFolder.c_str());
+			return false;
+		}
 		for (const string& strDylibFile : arrInjectDylibs) {
 			if (CheckCancelled()) return false;
 			string strFileName = ZUtil::GetBaseName(strDylibFile.c_str());
-			if (ZFile::CopyFileV(strDylibFile.c_str(), "%s/%s", m_strAppFolder.c_str(), strFileName.c_str())) {
-				m_arrInjectDylibs.push_back("@executable_path/" + strFileName);
-				m_arrInjectDylibNames.push_back(strFileName);
+			if (!ZFile::CopyFileV(strDylibFile.c_str(), "%s/Frameworks/%s", m_strAppFolder.c_str(), strFileName.c_str())) {
+				ZLog::ErrorV(">>> Can't copy injected dylib to Frameworks! %s\n", strFileName.c_str());
+				return false;
 			}
+			m_arrInjectDylibs.push_back("@executable_path/Frameworks/" + strFileName);
+			m_arrInjectDylibNames.push_back(strFileName);
 		}
 	}
 

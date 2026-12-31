@@ -104,7 +104,7 @@ enum SubstrateDependencyResolver {
         // 1. Prefer a Substrate/ElleKit/Substitute runtime explicitly selected by the user.
         for url in selectedDylibURLs {
             if providedDylibNames.contains(url.lastPathComponent.lowercased()) {
-                return "@executable_path/\(url.lastPathComponent)"
+                return "@loader_path/\(url.lastPathComponent)"
             }
         }
 
@@ -123,7 +123,7 @@ enum SubstrateDependencyResolver {
             }
             for dylibName in ["libsubstrate.dylib", bundledShimFileName] {
                 if regularFile(named: dylibName, inside: frameworksURL, bundleRoot: bundleRoot) != nil {
-                    return "@executable_path/Frameworks/\(dylibName)"
+                    return "@loader_path/\(dylibName)"
                 }
             }
             if let path = existingFrameworkExecutablePath(
@@ -135,7 +135,7 @@ enum SubstrateDependencyResolver {
                 return path
             }
             if regularFile(named: "libellekit.dylib", inside: frameworksURL, bundleRoot: bundleRoot) != nil {
-                return "@executable_path/Frameworks/libellekit.dylib"
+                return "@loader_path/libellekit.dylib"
             }
         }
 
@@ -154,7 +154,7 @@ enum SubstrateDependencyResolver {
         let shimData = try Data(contentsOf: shimURL)
         try shimData.write(to: targetURL, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: targetURL.path)
-        return "@executable_path/Frameworks/\(bundledShimFileName)"
+        return "@loader_path/\(bundledShimFileName)"
     }
 
     private static func existingFrameworkExecutablePath(
@@ -169,7 +169,7 @@ enum SubstrateDependencyResolver {
         let configured = (plist?["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let executableName = configured.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackExecutable
         guard regularFile(named: executableName, inside: frameworkURL, bundleRoot: bundleRoot) != nil else { return nil }
-        return "@executable_path/Frameworks/\(frameworkName)/\(executableName)"
+        return "@loader_path/\(frameworkName)/\(executableName)"
     }
 
     private static func directoryIfPresent(at url: URL, inside root: URL) throws -> Bool {
