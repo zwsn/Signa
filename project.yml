@@ -25,8 +25,8 @@ targets:
       path: SignaApp/App/Info.plist
       properties:
         CFBundleDisplayName: Signa
-        CFBundleShortVersionString: "0.7.0"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "0.7.1"
+        CFBundleVersion: "9"
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App Archive
             LSHandlerRank: Alternate
@@ -118,8 +118,8 @@ targets:
       path: SignaLiveActivity/Info.plist
       properties:
         CFBundleDisplayName: Signa
-        CFBundleShortVersionString: "0.7.0"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "0.7.1"
+        CFBundleVersion: "9"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     dependencies:
