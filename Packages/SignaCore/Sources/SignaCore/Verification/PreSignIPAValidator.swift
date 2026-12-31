@@ -72,6 +72,8 @@ public enum PreSignIPAValidator {
     private static let cpuTypeArm: UInt32 = 0x0000_000C
     private static let cpuTypeX86_64: UInt32 = 0x0100_0007
     private static let cpuTypeI386: UInt32 = 0x0000_0007
+    private static let cpuSubtypeMask: UInt32 = 0x00FF_FFFF
+    private static let cpuSubtypeArm64e: UInt32 = 2
 
     private static let lcEncryptionInfo: UInt32 = 0x0000_0021
     private static let lcEncryptionInfo64: UInt32 = 0x0000_002C
@@ -84,11 +86,32 @@ public enum PreSignIPAValidator {
 
     public struct MachOSliceSummary: Sendable, Equatable {
         public let cpuType: UInt32
+        public let cpuSubtype: UInt32
         public let isEncrypted: Bool
         public let platforms: Set<UInt32>
         public let hasLegacyIOSVersionMin: Bool
 
+        public init(
+            cpuType: UInt32,
+            cpuSubtype: UInt32 = 0,
+            isEncrypted: Bool,
+            platforms: Set<UInt32>,
+            hasLegacyIOSVersionMin: Bool
+        ) {
+            self.cpuType = cpuType
+            self.cpuSubtype = cpuSubtype
+            self.isEncrypted = isEncrypted
+            self.platforms = platforms
+            self.hasLegacyIOSVersionMin = hasLegacyIOSVersionMin
+        }
+
         public var isArm64: Bool { cpuType == PreSignIPAValidator.cpuTypeArm64 }
+
+        public var isArm64e: Bool {
+            isArm64 && (cpuSubtype & PreSignIPAValidator.cpuSubtypeMask) == PreSignIPAValidator.cpuSubtypeArm64e
+        }
+
+        public var isStandardArm64: Bool { isArm64 && !isArm64e }
 
         public var isSimulatorOnly: Bool {
             !hasLegacyIOSVersionMin && platforms == [PreSignIPAValidator.platformIOSSimulator]
@@ -168,7 +191,7 @@ public enum PreSignIPAValidator {
             } catch {
                 throw PreSignValidationIssue.invalidInjectedDylib(fileName: fileName, detail: .invalidMachO)
             }
-            let arm64Slices = dylibSlices.filter(\.isArm64)
+            let arm64Slices = dylibSlices.filter(\.isStandardArm64)
             guard !arm64Slices.isEmpty else {
                 throw PreSignValidationIssue.invalidInjectedDylib(fileName: fileName, detail: .unsupportedArchitecture)
             }
@@ -268,6 +291,7 @@ public enum PreSignIPAValidator {
         }
 
         let cpuType = readUInt32(headerBytes, at: 4, swap: swap)
+        let cpuSubtype = readUInt32(headerBytes, at: 8, swap: swap)
         let ncmds = Int(readUInt32(headerBytes, at: 16, swap: swap))
         let sizeofcmds = UInt64(readUInt32(headerBytes, at: 20, swap: swap))
         guard sizeofcmds <= sliceSize - headerSize, sizeofcmds <= maxLoadCommandsBytes,
@@ -311,6 +335,7 @@ public enum PreSignIPAValidator {
         guard cursor == commands.count else { throw MachOError.truncated }
         return MachOSliceSummary(
             cpuType: cpuType,
+            cpuSubtype: cpuSubtype,
             isEncrypted: isEncrypted,
             platforms: platforms,
             hasLegacyIOSVersionMin: hasLegacyIOSVersionMin

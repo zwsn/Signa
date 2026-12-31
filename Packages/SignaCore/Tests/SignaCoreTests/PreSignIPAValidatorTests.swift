@@ -16,6 +16,7 @@ final class PreSignIPAValidatorTests: XCTestCase {
     private func makeMachO(
         is64: Bool = true,
         cpuType: UInt32 = 0x0100_000C,
+        cpuSubtype: UInt32 = 0,
         platform: UInt32? = 2,
         cryptID: UInt32? = nil
     ) -> Data {
@@ -56,7 +57,7 @@ final class PreSignIPAValidatorTests: XCTestCase {
         var d = Data()
         appendU32LE(is64 ? 0xFEED_FACF : 0xFEED_FACE, to: &d)
         appendU32LE(cpuType, to: &d)
-        appendU32LE(0, to: &d)
+        appendU32LE(cpuSubtype, to: &d)
         appendU32LE(2, to: &d)
         appendU32LE(ncmds, to: &d)
         appendU32LE(UInt32(cmds.count), to: &d)
@@ -429,5 +430,36 @@ final class PreSignIPAValidatorTests: XCTestCase {
                 try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: pair)
             }
         }
+    }
+
+    func testArm64eOnlyInjectedDylibIsRejectedWhileFatArm64AndArm64ePasses() throws {
+        let root = try fixtureRoot()
+        let app = try makeBundle(at: root, execData: makeMachO())
+
+        let arm64eDylib = root.appendingPathComponent("RootlessOnly.dylib")
+        try makeMachO(cpuSubtype: 2, cryptID: 0).write(to: arm64eDylib)
+        assertThrowsIssue(.invalidInjectedDylib(fileName: "RootlessOnly.dylib", detail: .unsupportedArchitecture)) {
+            try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: [arm64eDylib])
+        }
+
+        let arm64ePtrAuthDylib = root.appendingPathComponent("RootlessPtrAuth.dylib")
+        try makeMachO(cpuSubtype: 0x8000_0002, cryptID: 0).write(to: arm64ePtrAuthDylib)
+        let ptrAuthSlices = try PreSignIPAValidator.inspectMachOSlices(at: arm64ePtrAuthDylib)
+        XCTAssertEqual(ptrAuthSlices.map(\.isArm64e), [true])
+        XCTAssertEqual(ptrAuthSlices.map(\.isStandardArm64), [false])
+        assertThrowsIssue(.invalidInjectedDylib(fileName: "RootlessPtrAuth.dylib", detail: .unsupportedArchitecture)) {
+            try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: [arm64ePtrAuthDylib])
+        }
+
+        let universalDylib = root.appendingPathComponent("Universal.dylib")
+        let fatData = makeFatMachO(slices: [
+            (0x0100_000C, makeMachO(cpuSubtype: 0, cryptID: 0)),
+            (0x0100_000C, makeMachO(cpuSubtype: 2, cryptID: 0)),
+        ])
+        try fatData.write(to: universalDylib)
+        let slices = try PreSignIPAValidator.inspectMachOSlices(at: universalDylib)
+        XCTAssertEqual(slices.map(\.isStandardArm64), [true, false])
+        XCTAssertEqual(slices.map(\.isArm64e), [false, true])
+        XCTAssertNoThrow(try PreSignIPAValidator.validate(appBundleURL: app, injectedDylibURLs: [universalDylib]))
     }
 }
