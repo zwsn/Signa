@@ -286,11 +286,7 @@ public final class SignaAppViewModel {
     public func handleIncomingURL(_ url: URL) {
         if url.scheme?.lowercased() == "signa" {
             if url.host?.lowercased() == "signing-activity" {
-                selectedTab = .apps
-                if !isSigningInProgress {
-                    libraryFilter = .library
-                }
-                lastBannerError = nil
+                handleSigningActivityURL(url)
                 return
             }
             do {
@@ -305,6 +301,59 @@ public final class SignaAppViewModel {
         }
         if url.isFileURL && url.pathExtension.lowercased() == "ipa" {
             startBackgroundIPAImport(from: url)
+        }
+    }
+
+    private func handleSigningActivityURL(_ url: URL) {
+        let route = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "route" })?
+            .value?
+            .lowercased()
+
+        // Priority 1: Active signing or local OTA install job
+        if isSigningInProgress || (activeSigningJob != nil && (activeSigningJob?.phase != .install || isServingLocalOTA)) {
+            if selectedTab != .apps { selectedTab = .apps }
+            lastBannerError = nil
+            return
+        }
+
+        // Priority 2: Active Sources download (never switch tabs away from the user's Sources screen)
+        if !activeDownloads.isEmpty {
+            if selectedTab != .sources { selectedTab = .sources }
+            lastBannerError = nil
+            return
+        }
+
+        // Priority 3: Active direct IPA import
+        if activeIPAImport != nil {
+            if selectedTab != .apps { selectedTab = .apps }
+            libraryFilter = .library
+            lastBannerError = nil
+            return
+        }
+
+        // Fallback: terminal / cold-relaunch / legacy bare URL
+        switch route {
+        case "source-download", "source-download-failed":
+            if selectedTab != .sources { selectedTab = .sources }
+        case "download-ready", "direct-download", "direct-download-failed":
+            if selectedTab != .apps { selectedTab = .apps }
+            libraryFilter = .library
+        case "signing":
+            if selectedTab != .apps { selectedTab = .apps }
+            if activeSigningJob == nil { libraryFilter = .library }
+        default:
+            if !downloadErrors.isEmpty {
+                if selectedTab != .sources { selectedTab = .sources }
+            } else {
+                if selectedTab != .apps { selectedTab = .apps }
+                if activeSigningJob == nil { libraryFilter = .library }
+            }
+        }
+
+        if route != "source-download-failed" && route != "direct-download-failed" {
+            lastBannerError = nil
         }
     }
 

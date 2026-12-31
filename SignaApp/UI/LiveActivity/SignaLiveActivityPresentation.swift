@@ -26,10 +26,12 @@ struct ActivityPresentation {
     let progress: Double
     let phase: SigningPhase
     let isIndeterminate: Bool
+    let isSourceDownload: Bool
 
     init(_ state: SignaLiveActivityState) {
         phase = state.phase
         isIndeterminate = state.isIndeterminate
+        isSourceDownload = state.isSourceDownload
         progress = state.fractionCompleted.isFinite ? min(max(state.fractionCompleted, 0), 1) : 0
         if state.hasFailed {
             stage = .failed
@@ -105,5 +107,24 @@ struct ActivityPresentation {
         case .downloadReady, .ready, .serving, .transferred: .mint
         case .failed: .block
         }
+    }
+
+    var returnURL: URL? {
+        let route: String
+        switch stage {
+        case .downloading:
+            route = isSourceDownload ? "source-download" : "direct-download"
+        case .downloadReady:
+            route = "download-ready"
+        case .failed:
+            if phase == .download {
+                route = isSourceDownload ? "source-download-failed" : "direct-download-failed"
+            } else {
+                route = "signing"
+            }
+        case .working, .ready, .serving, .sent, .transferred:
+            route = "signing"
+        }
+        return URL(string: "signa://signing-activity?route=\(route)")
     }
 }

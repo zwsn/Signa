@@ -325,7 +325,8 @@ extension SignaAppViewModel {
                 hasSignedPackage: false,
                 sentToiOS: false,
                 hasFailed: false,
-                isIndeterminate: dl.fractionCompleted == nil
+                isIndeterminate: dl.fractionCompleted == nil,
+                isSourceDownload: true
             )
             liveActivityController.sync(state: state, jobID: activityID)
             return
@@ -343,7 +344,8 @@ extension SignaAppViewModel {
                 hasSignedPackage: false,
                 sentToiOS: false,
                 hasFailed: false,
-                isIndeterminate: imp.fractionCompleted == nil
+                isIndeterminate: imp.fractionCompleted == nil,
+                isSourceDownload: false
             )
             liveActivityController.sync(state: state, jobID: activityID)
             return
@@ -361,7 +363,8 @@ extension SignaAppViewModel {
                 hasSignedPackage: false,
                 sentToiOS: false,
                 hasFailed: false,
-                isIndeterminate: false
+                isIndeterminate: false,
+                isSourceDownload: true
             )
             liveActivityController.sync(state: state, jobID: activityID, autoDismissAfterSeconds: 5)
             return
@@ -378,7 +381,8 @@ extension SignaAppViewModel {
                 hasSignedPackage: false,
                 sentToiOS: false,
                 hasFailed: true,
-                isIndeterminate: false
+                isIndeterminate: false,
+                isSourceDownload: true
             )
             liveActivityController.sync(state: state, jobID: activityID, autoDismissAfterSeconds: 8)
             return

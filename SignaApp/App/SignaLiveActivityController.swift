@@ -135,7 +135,8 @@ private actor LiveActivityWorker {
                 || state.sentToiOS != last.sentToiOS
                 || state.hasFailed != last.hasFailed
                 || state.isIndeterminate != last.isIndeterminate
-                || state.transferCompleted != last.transferCompleted {
+                || state.transferCompleted != last.transferCompleted
+                || state.isSourceDownload != last.isSourceDownload {
                 return true
             }
             if abs(state.fractionCompleted - last.fractionCompleted) >= 0.02 {

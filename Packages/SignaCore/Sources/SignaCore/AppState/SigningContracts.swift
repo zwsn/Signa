@@ -205,6 +205,23 @@ public struct SignaLiveActivityState: Codable, Hashable, Sendable {
     public let transferCompleted: Bool
     public let verificationPassedCount: Int?
     public let verificationTotalCount: Int?
+    public let isSourceDownload: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case appName
+        case phase
+        case fractionCompleted
+        case transportUsed
+        case isVerified
+        case hasSignedPackage
+        case sentToiOS
+        case hasFailed
+        case isIndeterminate
+        case transferCompleted
+        case verificationPassedCount
+        case verificationTotalCount
+        case isSourceDownload
+    }
 
     public init(
         appName: String,
@@ -218,7 +235,8 @@ public struct SignaLiveActivityState: Codable, Hashable, Sendable {
         isIndeterminate: Bool = false,
         transferCompleted: Bool = false,
         verificationPassedCount: Int? = nil,
-        verificationTotalCount: Int? = nil
+        verificationTotalCount: Int? = nil,
+        isSourceDownload: Bool = false
     ) {
         self.appName = appName
         self.phase = phase
@@ -232,6 +250,24 @@ public struct SignaLiveActivityState: Codable, Hashable, Sendable {
         self.transferCompleted = transferCompleted
         self.verificationPassedCount = verificationPassedCount
         self.verificationTotalCount = verificationTotalCount
+        self.isSourceDownload = isSourceDownload
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        appName = try container.decode(String.self, forKey: .appName)
+        phase = try container.decode(SigningPhase.self, forKey: .phase)
+        fractionCompleted = try container.decode(Double.self, forKey: .fractionCompleted)
+        transportUsed = try container.decode(OTAInstallMode.self, forKey: .transportUsed)
+        isVerified = try container.decode(Bool.self, forKey: .isVerified)
+        hasSignedPackage = try container.decode(Bool.self, forKey: .hasSignedPackage)
+        sentToiOS = try container.decode(Bool.self, forKey: .sentToiOS)
+        hasFailed = try container.decode(Bool.self, forKey: .hasFailed)
+        isIndeterminate = try container.decode(Bool.self, forKey: .isIndeterminate)
+        transferCompleted = try container.decode(Bool.self, forKey: .transferCompleted)
+        verificationPassedCount = try container.decodeIfPresent(Int.self, forKey: .verificationPassedCount)
+        verificationTotalCount = try container.decodeIfPresent(Int.self, forKey: .verificationTotalCount)
+        isSourceDownload = try container.decodeIfPresent(Bool.self, forKey: .isSourceDownload) ?? false
     }
 
     public init(from snapshot: SigningJobSnapshot) {

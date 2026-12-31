@@ -4,12 +4,10 @@ import SwiftUI
 import WidgetKit
 
 struct SignaSigningLiveActivityWidget: Widget {
-    private static let returnURL = URL(string: "signa://signing-activity")
-
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: SignaSigningActivityAttributes.self) { context in
             SignaLiveActivityViews.lockScreen(context.state)
-                .widgetURL(Self.returnURL)
+                .widgetURL(ActivityPresentation(context.state).returnURL)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
@@ -22,7 +20,7 @@ struct SignaSigningLiveActivityWidget: Widget {
             } minimal: {
                 SignaLiveActivityViews.minimal(context.state)
             }
-            .widgetURL(Self.returnURL)
+            .widgetURL(ActivityPresentation(context.state).returnURL)
         }
     }
 }
